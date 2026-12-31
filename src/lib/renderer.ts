@@ -706,22 +706,47 @@ function drawEditorialCaptionBar(
   viewpoint: Viewpoint | undefined,
   scale: number,
 ) {
-  const barH = Math.round(62 * scale)
-  const padX = Math.round(20 * scale)
+  const padX = Math.round(18 * scale)
+  const brand = '望山'
+  const locOnly = viewpoint
+    ? viewpoint.ele > 10
+      ? `${viewpoint.name} ${formatElevation(viewpoint.ele)}`
+      : viewpoint.name
+    : ''
+  const now = new Date()
+  const dateStr = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`
+  const az = Math.round(normalizeDeg(proj.headingDeg))
+  const azStr = `${cardinalEn(az)} ${az}°`
+
+  const brandFont = `600 ${Math.round(14 * scale)}px "Noto Serif TC", Georgia, serif`
+  const locFont = `400 ${Math.round(11 * scale)}px "Noto Sans TC", sans-serif`
+  const metaFont = `500 ${Math.round(10.5 * scale)}px "JetBrains Mono", monospace`
+
+  ctx.font = brandFont
+  const brandW = ctx.measureText(brand).width
+  ctx.font = locFont
+  const singleLineLoc = locOnly ? `  ·  ${locOnly}` : ''
+  const locW = singleLineLoc ? ctx.measureText(singleLineLoc).width : 0
+  ctx.font = metaFont
+  const singleLineRight = `${azStr}  ·  ${dateStr}`
+  const rightW = ctx.measureText(singleLineRight).width
+
+  const fitsSingleLine = brandW + locW + rightW + padX * 2 + 18 * scale <= width
+  const barH = Math.round((fitsSingleLine ? 62 : 76) * scale)
 
   // Subtle legibility vignette at bottom edge
   const grad = ctx.createLinearGradient(0, height - barH * 1.45, 0, height)
   grad.addColorStop(0, 'rgba(8, 12, 16, 0)')
-  grad.addColorStop(1, 'rgba(8, 12, 16, 0.62)')
+  grad.addColorStop(1, 'rgba(8, 12, 16, 0.66)')
   ctx.fillStyle = grad
   ctx.fillRect(0, height - barH * 1.45, width, barH * 1.45)
 
-  const y = height - Math.round(20 * scale)
+  const ruleY = height - Math.round((fitsSingleLine ? 42 : 56) * scale)
 
   // Delicate top hairline
   ctx.beginPath()
-  ctx.moveTo(padX, y - Math.round(22 * scale))
-  ctx.lineTo(width - padX, y - Math.round(22 * scale))
+  ctx.moveTo(padX, ruleY)
+  ctx.lineTo(width - padX, ruleY)
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)'
   ctx.lineWidth = Math.max(1, 0.8 * scale)
   ctx.stroke()
@@ -729,36 +754,53 @@ function drawEditorialCaptionBar(
   ctx.save()
   ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'
   ctx.shadowBlur = 6 * scale
-
-  // Left: Brand + Viewpoint
   ctx.textBaseline = 'alphabetic'
-  ctx.textAlign = 'left'
-  ctx.font = `600 ${Math.round(14 * scale)}px "Noto Serif TC", Georgia, serif`
-  ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
-  const brand = '望山'
-  ctx.fillText(brand, padX, y)
 
-  const brandW = ctx.measureText(brand).width
-  if (viewpoint) {
-    ctx.font = `400 ${Math.round(11.5 * scale)}px "Noto Sans TC", sans-serif`
+  if (fitsSingleLine) {
+    const y = height - Math.round(20 * scale)
+    ctx.textAlign = 'left'
+    ctx.font = brandFont
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
+    ctx.fillText(brand, padX, y)
+
+    if (singleLineLoc) {
+      ctx.font = locFont
+      ctx.fillStyle = 'rgba(244, 246, 247, 0.78)'
+      ctx.fillText(singleLineLoc, padX + brandW, y)
+    }
+
+    ctx.textAlign = 'right'
+    ctx.font = metaFont
+    ctx.fillStyle = 'rgba(244, 246, 247, 0.74)'
+    ctx.fillText(singleLineRight, width - padX, y)
+  } else {
+    // Clean 2-line alpine editorial layout for narrow portrait (9:16 / 4:5)
+    const row1Y = height - Math.round(33 * scale)
+    const row2Y = height - Math.round(15 * scale)
+
+    ctx.textAlign = 'left'
+    ctx.font = brandFont
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.95)'
+    ctx.fillText(brand, padX, row1Y)
+
+    ctx.textAlign = 'right'
+    ctx.font = metaFont
     ctx.fillStyle = 'rgba(244, 246, 247, 0.78)'
-    const locStr =
-      viewpoint.ele > 10
-        ? `  ·  ${viewpoint.name} ${formatElevation(viewpoint.ele)}`
-        : `  ·  ${viewpoint.name}`
-    ctx.fillText(locStr, padX + brandW, y)
+    ctx.fillText(dateStr, width - padX, row1Y)
+
+    if (locOnly) {
+      ctx.textAlign = 'left'
+      ctx.font = locFont
+      ctx.fillStyle = 'rgba(244, 246, 247, 0.74)'
+      ctx.fillText(locOnly, padX, row2Y)
+    }
+
+    ctx.textAlign = 'right'
+    ctx.font = metaFont
+    ctx.fillStyle = 'rgba(244, 246, 247, 0.68)'
+    ctx.fillText(azStr, width - padX, row2Y)
   }
 
-  // Right: Clean azimuth + date
-  const now = new Date()
-  const dateStr = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`
-  const az = Math.round(normalizeDeg(proj.headingDeg))
-  const rightMeta = `${cardinalEn(az)} ${az}°  ·  ${dateStr}`
-
-  ctx.textAlign = 'right'
-  ctx.font = `500 ${Math.round(10.5 * scale)}px "JetBrains Mono", monospace`
-  ctx.fillStyle = 'rgba(244, 246, 247, 0.74)'
-  ctx.fillText(rightMeta, width - padX, y)
   ctx.restore()
 }
 
