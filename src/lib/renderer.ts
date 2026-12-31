@@ -355,6 +355,7 @@ function drawCapsuleLabels(
 ): PlacedLabel[] {
   const placed: PlacedLabel[] = []
   const occupied: Rect[] = []
+  const stems: Rect[] = []
 
   const fontSize = Math.round(12.5 * scale)
   const eleFontSize = Math.round(11 * scale)
@@ -365,7 +366,7 @@ function drawCapsuleLabels(
 
   const topSafe = Math.round(54 * scale)
   const bottomSafe = height - Math.round((options.showCaptionBar ? 74 : 28) * scale)
-  const tiers = [36, 68, 102, 138, 174].map((t) => Math.round(t * scale))
+  const tiers = [36, 70, 106, 142, 178].map((t) => Math.round(t * scale))
 
   for (const item of visible) {
     const { candidate, x, y } = item
@@ -404,9 +405,18 @@ function drawCapsuleLabels(
         w: projW,
         h: projH,
       }
+      const stemRect: Rect = {
+        x: x - 4 * scale,
+        y: topY,
+        w: 8 * scale,
+        h: Math.max(4, y - topY + 4 * scale),
+      }
       if (box.y < topSafe || box.x + box.w > width - 8 * scale || box.x < 6 * scale) continue
       if (y > bottomSafe) continue
-      if (!occupied.some((r) => rectsOverlap(r, box, 5 * scale))) {
+      const hitsLabel = occupied.some((r) => rectsOverlap(r, box, 6 * scale))
+      const hitsExistingStem = stems.some((s) => rectsOverlap(s, box, 4 * scale))
+      const stemHitsLabel = occupied.some((r) => rectsOverlap(r, stemRect, 3 * scale))
+      if (!hitsLabel && !hitsExistingStem && !stemHitsLabel) {
         chosenTopY = topY
         chosenRect = box
         break
@@ -423,6 +433,12 @@ function drawCapsuleLabels(
     }
 
     occupied.push(chosenRect)
+    stems.push({
+      x: x - 4 * scale,
+      y: chosenTopY,
+      w: 8 * scale,
+      h: Math.max(4, y - chosenTopY + 5 * scale),
+    })
     placed.push({
       candidate,
       anchorX: x,
@@ -530,6 +546,7 @@ function drawEditorialLabels(
 ): PlacedLabel[] {
   const placed: PlacedLabel[] = []
   const occupied: Rect[] = []
+  const stems: Rect[] = []
 
   const nameSize = Math.round(14 * scale)
   const metaSize = Math.round(10 * scale)
@@ -541,7 +558,7 @@ function drawEditorialLabels(
     const { candidate, x, y } = item
     const { peak, distanceM, occluded } = candidate
 
-    const displayName = peak.t === 'b' ? `${peak.n}` : peak.n
+    const displayName = peak.n
     ctx.font = `600 ${nameSize}px "Noto Serif TC", Georgia, serif`
     const nameW = ctx.measureText(displayName).width + (peak.t === 'b' ? 12 * scale : 0)
 
@@ -567,9 +584,18 @@ function drawEditorialLabels(
         w: boxW,
         h: boxH,
       }
+      const stemRect: Rect = {
+        x: x - 4 * scale,
+        y: topY,
+        w: 8 * scale,
+        h: Math.max(4, y - topY + 5 * scale),
+      }
       if (box.y < topSafe || box.x < 8 * scale || box.x + box.w > width - 8 * scale) continue
       if (y > bottomSafe) continue
-      if (!occupied.some((r) => rectsOverlap(r, box, 8 * scale))) {
+      const hitsLabel = occupied.some((r) => rectsOverlap(r, box, 8 * scale))
+      const hitsExistingStem = stems.some((s) => rectsOverlap(s, box, 5 * scale))
+      const stemHitsLabel = occupied.some((r) => rectsOverlap(r, stemRect, 4 * scale))
+      if (!hitsLabel && !hitsExistingStem && !stemHitsLabel) {
         chosenTopY = topY
         chosenRect = box
         break
@@ -585,6 +611,12 @@ function drawEditorialLabels(
     }
 
     occupied.push(chosenRect)
+    stems.push({
+      x: x - 4 * scale,
+      y: chosenTopY,
+      w: 8 * scale,
+      h: Math.max(4, y - chosenTopY + 5 * scale),
+    })
     placed.push({
       candidate,
       anchorX: x,

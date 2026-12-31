@@ -325,13 +325,12 @@ export function FreezeStudio({
         >
           <canvas ref={canvasRef} className="studio-canvas" />
         </div>
-
-        <div className="studio-hint">
-          {toast ?? '拖曳畫面微調稜線對齊 · 點擊任一山名可單獨隱藏'}
-        </div>
       </div>
 
       <div className="studio-controls">
+        <div className="studio-hint-bar">
+          {toast ?? '拖曳畫面微調稜線對齊 · 點擊任一山名可單獨隱藏'}
+        </div>
         {/* Aspect Ratio Strip */}
         <div className="control-strip" role="group" aria-label="輸出比例">
           {ASPECT_PRESETS.map((preset) => (
