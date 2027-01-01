@@ -1138,3 +1138,33 @@ input[type='range'] {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+.studio-tip {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.studio-undo {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-primary);
+}
+
+.studio-undo span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.studio-undo button {
+  color: var(--studio-accent);
+  font-size: 14px;
+  min-width: 44px;
+  min-height: 44px;
+  margin-block: -10px;
+  font-weight: 600;
+}

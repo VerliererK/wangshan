@@ -11,6 +11,7 @@ import {
   Download,
   Eye,
   ImagePlus,
+  MapPin,
   RotateCcw,
   Share2,
 } from 'lucide-react'
@@ -37,6 +38,16 @@ import type {
   Viewpoint,
 } from '../types/peak'
 
+const GESTURE_HINT = 'wangshan.studio.gesturesSeen'
+
+function needsGestureHint() {
+  try {
+    return !localStorage.getItem(GESTURE_HINT)
+  } catch {
+    return true
+  }
+}
+
 interface FreezeStudioProps {
   photoCanvas: HTMLCanvasElement | null
   fallbackSrcSize: { width: number; height: number }
@@ -48,7 +59,7 @@ interface FreezeStudioProps {
   autoAlign?: boolean
   alignmentHints?: AlignmentHints
   photoDateLabel?: string
-  exifNotice?: string | null
+  importError?: string | null
   terrainStatus?: TerrainStatus
   candidates: PeakCandidate[]
   horizon: HorizonData | null
@@ -75,7 +86,7 @@ export function FreezeStudio({
   autoAlign = false,
   alignmentHints,
   photoDateLabel,
-  exifNotice = null,
+  importError = null,
   terrainStatus = 'ready',
   candidates,
   horizon,
@@ -119,7 +130,10 @@ export function FreezeStudio({
   const [matched, setMatched] = useState<Viewpoint | null>(null)
   const [frameSize, setFrameSize] = useState({ w: 320, h: 520 })
   const [exporting, setExporting] = useState(false)
-  const [toast, setToast] = useState<string | null>(exifNotice)
+  const [toast, setToast] = useState<string | null>(null)
+  const [undoPeak, setUndoPeak] = useState<{ id: string; name: string } | null>(null)
+  const [showGestures, setShowGestures] = useState(needsGestureHint)
+  const needsLocation = isImportedPhoto && !autoAlign && !!onOpenViewpoint
   const [foreground, setForeground] = useState<{ viewpoint: Viewpoint; bands: number } | null>(null)
 
   const srcW = photoCanvas?.width ?? fallbackSrcSize.width
@@ -131,7 +145,8 @@ export function FreezeStudio({
   const applyAlignment = useCallback(
     (solution: AlignmentSolution | null) => {
       if (!solution) {
-        setToast('稜線不明確，已保留設定 · 可換拍攝點或手動微調')
+        setMatched(null)
+        setToast('找不到清楚的稜線，請確認拍攝點或拖曳微調')
         return
       }
       const { projection: result, visibleBands } = solution
@@ -223,7 +238,10 @@ export function FreezeStudio({
         hfovDeg,
       },
       ...scene,
-      options: renderOptions,
+      options: needsLocation
+        ? { ...renderOptions, showCaptionBar: false, showRidgeline: false }
+        : renderOptions,
+      candidates: needsLocation ? [] : scene.candidates,
       hiddenPeakIds,
       paintBackdrop: !photoCanvas,
       photoSource: photoCanvas,
@@ -252,6 +270,7 @@ export function FreezeStudio({
     srcH,
     scene,
     renderOptions,
+    needsLocation,
     hiddenPeakIds,
     photoCanvas,
     captionSpot,
@@ -269,6 +288,7 @@ export function FreezeStudio({
   } | null>(null)
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (needsLocation) return
     alignment.cancel()
     e.currentTarget.setPointerCapture(e.pointerId)
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -355,7 +375,7 @@ export function FreezeStudio({
             next.add(hit.candidate.peak.id)
             return next
           })
-          setToast(`已隱藏「${hit.candidate.peak.n}」`)
+          setUndoPeak({ id: hit.candidate.peak.id, name: hit.candidate.peak.n })
         }
       }
     }
@@ -363,13 +383,41 @@ export function FreezeStudio({
 
   useEffect(() => {
     if (!toast) return
-    const duration = toast === exifNotice ? 4200 : 2200
-    const t = setTimeout(() => setToast(null), duration)
+    const t = setTimeout(() => setToast(null), 4000)
     return () => clearTimeout(t)
-  }, [toast, exifNotice])
+  }, [toast])
+
+  useEffect(() => {
+    if (!undoPeak) return
+    const timer = setTimeout(() => setUndoPeak(null), 6000)
+    return () => clearTimeout(timer)
+  }, [undoPeak])
+
+  const showTip =
+    showGestures &&
+    !panel &&
+    !needsLocation &&
+    !alignment.running &&
+    !peaksLoading &&
+    terrainStatus !== 'loading' &&
+    !dataNotice &&
+    !toast &&
+    !undoPeak &&
+    !importError
+  useEffect(() => {
+    if (!showTip) return
+    try {
+      localStorage.setItem(GESTURE_HINT, '1')
+    } catch {
+      // Private browsing may block storage. Still dismiss this session's hint.
+    }
+    const timer = setTimeout(() => setShowGestures(false), 9000)
+    return () => clearTimeout(timer)
+  }, [showTip])
 
   const handleExport = async () => {
     alignment.cancel()
+    setUndoPeak(null)
     setExporting(true)
     try {
       const res = await exportCleanPeakImage({
@@ -388,7 +436,7 @@ export function FreezeStudio({
         viewpoint: captionSpot,
         dateLabel: photoDateLabel,
       })
-      setToast(res.method === 'share' ? '已開啟系統分享' : '已儲存高清無雜訊圖檔')
+      setToast(res.method === 'share' ? '已開啟系統分享' : '已下載高清圖')
     } catch (err) {
       if (!(err instanceof Error && err.name === 'AbortError')) {
         setToast('匯出失敗，請重試')
@@ -409,11 +457,13 @@ export function FreezeStudio({
 
   const aligned = matched === viewpoint
   const status = aligned ? (visibleBands ? '已對齊近景' : '已自動對齊') : '拖曳照片可微調山名位置'
-  const hintText = alignment.running
-    ? '正在比對照片與稜線…'
-    : terrainStatus === 'loading'
-      ? '正在載入地形…'
-      : (toast ?? status)
+  const hintText = needsLocation
+    ? '照片沒有 GPS，請選擇拍照時所在的位置'
+    : alignment.running
+      ? '正在比對照片與稜線…'
+      : terrainStatus === 'loading'
+        ? '正在載入地形…'
+        : (toast ?? status)
   const tools = [
     { title: '比例', icon: Crop, value: aspect === 'original' ? '原始' : aspect },
     { title: '樣式', icon: Layers, value: options.style === 'capsule' ? '膠囊風' : '極簡海報' },
@@ -441,7 +491,7 @@ export function FreezeStudio({
           }}
           title="切換拍攝地點或輸入 GPS 座標"
         >
-          <span>{spotName}</span>
+          <span>{needsLocation ? '拍攝地點' : spotName}</span>
           <ChevronDown size={15} />
         </button>
         <div className="studio-more">
@@ -477,7 +527,8 @@ export function FreezeStudio({
 
       <div className="studio-controls">
         <div className="studio-hint-bar" role="status">
-          {dataNotice && (
+          {importError && <div>{importError}</div>}
+          {!needsLocation && dataNotice && (
             <div>
               {dataNotice}
               {onRetryData && (
@@ -487,49 +538,92 @@ export function FreezeStudio({
               )}
             </div>
           )}
-          <div className={aligned && hintText === status ? 'studio-success' : ''}>
-            {aligned && hintText === status && <Check size={15} />}
-            {hintText}
-          </div>
+          {undoPeak ? (
+            <div className="studio-undo">
+              <span>已隱藏「{undoPeak.name}」</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setHiddenPeakIds((prev) => {
+                    const next = new Set(prev)
+                    next.delete(undoPeak.id)
+                    return next
+                  })
+                  setUndoPeak(null)
+                }}
+              >
+                復原
+              </button>
+            </div>
+          ) : (
+            <div className={aligned && hintText === status ? 'studio-success' : ''}>
+              {aligned && hintText === status && <Check size={15} />}
+              {hintText}
+            </div>
+          )}
+          {showTip && <div className="studio-tip">單指拖曳微調 · 雙指縮放 · 點山名隱藏</div>}
         </div>
         {!panel ? (
           <div className="studio-home">
-            <div className="studio-tools">
-              {tools.map(({ title, value, icon: Icon }) => (
-                <button key={title} type="button" onClick={() => setPanel(title)}>
-                  <Icon size={20} strokeWidth={1.7} />
-                  <span>{title}</span>
-                  <small>{value}</small>
+            {needsLocation ? (
+              <div className="studio-actions">
+                <button type="button" className="btn-primary" onClick={onOpenViewpoint}>
+                  <MapPin size={17} />
+                  選擇拍攝地點
                 </button>
-              ))}
-            </div>
-            <div className="studio-actions">
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={exporting || peaksLoading || alignment.running}
-                onClick={handleExport}
-              >
-                {peaksLoading ? (
-                  '正在載入山頭…'
-                ) : exporting ? (
-                  <>
-                    <Check size={17} />
-                    正在合成高清圖…
-                  </>
-                ) : canNativeShare ? (
-                  <>
-                    <Share2 size={17} />
-                    分享 / 儲存高清圖
-                  </>
-                ) : (
-                  <>
-                    <Download size={17} />
-                    下載高清圖
-                  </>
-                )}
-              </button>
-            </div>
+              </div>
+            ) : (
+              <>
+                <div className="studio-tools">
+                  {tools.map(({ title, value, icon: Icon }) => (
+                    <button
+                      key={title}
+                      type="button"
+                      onClick={() => {
+                        setShowGestures(false)
+                        setPanel(title)
+                      }}
+                    >
+                      <Icon size={20} strokeWidth={1.7} />
+                      <span>{title}</span>
+                      <small>{value}</small>
+                    </button>
+                  ))}
+                </div>
+                <div className="studio-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={
+                      exporting ||
+                      peaksLoading ||
+                      alignment.running ||
+                      (autoAlign && terrainStatus === 'loading')
+                    }
+                    onClick={handleExport}
+                  >
+                    {peaksLoading ? (
+                      '正在載入山頭…'
+                    ) : exporting ? (
+                      <>
+                        <Check size={17} />
+                        正在合成高清圖…
+                      </>
+                    ) : canNativeShare ? (
+                      <>
+                        <Share2 size={17} />
+                        分享 / 儲存高清圖
+                      </>
+                    ) : (
+                      <>
+                        <Download size={17} />
+                        下載高清圖
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <section
@@ -571,6 +665,7 @@ export function FreezeStudio({
                       onClick={() => {
                         closePanel()
                         setHiddenPeakIds(new Set())
+                        setUndoPeak(null)
                       }}
                       title="顯示所有已隱藏山頭"
                     >

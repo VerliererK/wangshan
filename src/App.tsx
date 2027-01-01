@@ -37,7 +37,6 @@ interface FrozenShot {
   hasPhotoGps?: boolean
   alignmentHints?: AlignmentHints
   photoDateLabel?: string
-  exifNotice?: string | null
 }
 
 const DEFAULT_OPTIONS: DisplayOptions = {
@@ -381,7 +380,6 @@ export default function App() {
         let startHeading = exif?.headingDeg ?? normalizeDeg(
           orientationRef.current.heading + manualOffsetRef.current.heading,
         )
-        let notice: string
 
         if (exif?.lat !== undefined && exif?.lon !== undefined) {
           setSelectedLocation(false)
@@ -396,22 +394,7 @@ export default function App() {
             isLiveGps: exif.ele === undefined,
           })
 
-          const parts = [`已讀取照片 GPS（${formatCoordinates(exif.lat, exif.lon)}）`]
-          if (exif.headingDeg !== undefined) {
-            parts.push(`方位 ${Math.round(exif.headingDeg)}°`)
-          } else {
-            startHeading = 180
-          }
-          if (exif.focalLength35mm) {
-            parts.push(`${exif.focalLength35mm}mm`)
-          } else if (exif.focalLengthMm) {
-            parts.push(`${exif.focalLengthMm}mm`)
-          }
-          parts.push('拖曳可微調稜線對齊')
-          notice = parts.join(' · ')
-        } else {
-          const focalPart = exif?.focalLength35mm ? `（${exif.focalLength35mm}mm）` : ''
-          notice = `照片無 GPS 資訊${focalPart} · 請點上方「${spotName}」選擇拍攝點或輸入座標`
+          if (exif.headingDeg === undefined) startHeading = 180
         }
 
         setFrozenShot({
@@ -426,14 +409,13 @@ export default function App() {
           hasPhotoGps: exif?.lat !== undefined && exif?.lon !== undefined,
           alignmentHints: { headingDeg: exif?.headingDeg, hfovDeg: estimatedHfov },
           photoDateLabel: exif?.dateLabel,
-          exifNotice: notice,
         })
       } catch {
         if (requestId !== importIdRef.current) return
         setImportError('無法讀取此照片，請選擇 JPG / PNG / WebP 圖檔')
       }
     },
-    [orientationRef, selectPreset, spotName],
+    [orientationRef, selectPreset],
   )
 
   const resetManualOffset = () => {
@@ -687,7 +669,7 @@ export default function App() {
             selectedLocation || frozenShot.hasPhotoGps || viewpoint.id === 'live-gps'
           ))}
           photoDateLabel={frozenShot.photoDateLabel}
-          exifNotice={frozenShot.exifNotice}
+          importError={importError}
           terrainStatus={terrainStatus}
           candidates={candidates}
           horizon={horizon}
