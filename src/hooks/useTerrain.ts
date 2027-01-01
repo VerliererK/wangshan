@@ -94,6 +94,7 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
       lat: viewpoint.lat,
       lon: viewpoint.lon,
       eyeEle: viewpoint.ele,
+      isLiveGps: Boolean(viewpoint.isLiveGps),
     })
   }, [viewpoint])
 

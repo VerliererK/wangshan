@@ -183,13 +183,14 @@ function drawAlpineBackdrop(
   ctx.fillStyle = mist
   ctx.fillRect(0, 0, width, height)
 
-  // If real DEM horizon is available, paint filled layered alpine ranges
+  // If real DEM horizon is available, paint filled layered alpine ranges back-to-front
   if (horizon) {
+    // Indexed by band: 0 = nearest (3.5km, darkest), 3 = farthest (120km, lightest atmospheric mist)
     const fills = [
-      'rgba(48, 72, 88, 0.78)', // 120km far range
-      'rgba(34, 54, 68, 0.84)', // 40km mid-far
-      'rgba(23, 38, 49, 0.90)', // 12km mid
-      'rgba(15, 25, 33, 0.96)', // 3km foreground
+      'rgba(14, 24, 32, 0.96)', // band 0: 3.5km foreground
+      'rgba(22, 37, 49, 0.92)', // band 1: 14km mid-near
+      'rgba(34, 54, 69, 0.86)', // band 2: 45km mid-far
+      'rgba(52, 77, 96, 0.78)', // band 3: 120km far alpine mist
     ]
     const samples = Math.max(90, Math.min(240, Math.round(width / 4)))
     for (let b = horizon.bandAngles.length - 1; b >= 0; b--) {
@@ -270,7 +271,7 @@ function drawAlpineBackdrop(
   }
 }
 
-/** Draw crisp multi-band terrain ridgeline contours over camera or backdrop */
+/** Draw crisp multi-band terrain ridgeline contours with hidden-ridge occlusion */
 function drawRidgelines(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -284,40 +285,56 @@ function drawRidgelines(
 
   const f = (width * 0.5) / Math.tan((proj.hfovDeg * 0.5) * DEG2RAD)
   const samples = Math.max(96, Math.min(260, Math.round(width / 3.5)))
+  const bandCount = horizon.bandAngles.length
 
-  // Back-to-front distance layers
+  // Indexed by band: 0 = nearest (crispest), 3 = farthest (softest atmospheric line)
   const capsuleStrokes = [
-    { color: 'rgba(12, 18, 24, 0.34)', halo: 'rgba(255, 255, 255, 0.22)', w: 1.0 },
-    { color: 'rgba(12, 18, 24, 0.52)', halo: 'rgba(255, 255, 255, 0.34)', w: 1.2 },
-    { color: 'rgba(12, 18, 24, 0.68)', halo: 'rgba(255, 255, 255, 0.45)', w: 1.45 },
-    { color: 'rgba(10, 15, 20, 0.82)', halo: 'rgba(255, 255, 255, 0.52)', w: 1.7 },
+    { color: 'rgba(10, 15, 20, 0.80)', halo: 'rgba(255, 255, 255, 0.52)', w: 1.55 },
+    { color: 'rgba(12, 18, 24, 0.68)', halo: 'rgba(255, 255, 255, 0.44)', w: 1.35 },
+    { color: 'rgba(12, 18, 24, 0.54)', halo: 'rgba(255, 255, 255, 0.34)', w: 1.15 },
+    { color: 'rgba(12, 18, 24, 0.38)', halo: 'rgba(255, 255, 255, 0.24)', w: 1.0 },
   ]
 
   const editorialStrokes = [
-    { color: 'rgba(244, 247, 249, 0.20)', w: 0.9 },
-    { color: 'rgba(244, 247, 249, 0.34)', w: 1.05 },
-    { color: 'rgba(244, 247, 249, 0.50)', w: 1.2 },
-    { color: 'rgba(244, 247, 249, 0.68)', w: 1.4 },
+    { color: 'rgba(244, 247, 249, 0.68)', w: 1.35 },
+    { color: 'rgba(244, 247, 249, 0.52)', w: 1.2 },
+    { color: 'rgba(244, 247, 249, 0.38)', w: 1.05 },
+    { color: 'rgba(244, 247, 249, 0.24)', w: 0.9 },
   ]
+
+  // Pre-sample azimuths & elevations once so we can cull background ridgelines hidden behind nearer ridges
+  const azList = new Float32Array(samples + 1)
+  const sampled: Float32Array[] = Array.from({ length: bandCount }, () => new Float32Array(samples + 1))
+
+  for (let i = 0; i <= samples; i++) {
+    const px = (i / samples) * width
+    const azOffset = Math.atan((px - width * 0.5) / f) / DEG2RAD
+    const az = normalizeDeg(proj.headingDeg + azOffset)
+    azList[i] = az
+    for (let b = 0; b < bandCount; b++) {
+      sampled[b][i] = sampleHorizonBand(horizon.bandAngles[b], horizon.stepDeg, az)
+    }
+  }
 
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
 
-  for (let b = horizon.bandAngles.length - 1; b >= 0; b--) {
-    const band = horizon.bandAngles[b]
+  // Track highest elevation angle of nearer bands already closer than current band
+  const frontMask = new Float32Array(samples + 1).fill(-45)
+
+  for (let b = 0; b < bandCount; b++) {
+    const bandVals = sampled[b]
     ctx.beginPath()
     let penDown = false
 
     for (let i = 0; i <= samples; i++) {
-      const px = (i / samples) * width
-      const azOffset = Math.atan((px - width * 0.5) / f) / DEG2RAD
-      const az = normalizeDeg(proj.headingDeg + azOffset)
-      const el = sampleHorizonBand(band, horizon.stepDeg, az)
-      if (el <= -44) {
+      const el = bandVals[i]
+      // Skip hidden segments behind a closer mountain ridge (prevents tangled criss-crossing wires)
+      if (el <= -44 || el < frontMask[i] - 0.04) {
         penDown = false
         continue
       }
-      const pt = projectToScreen(az, el, proj, width, height)
+      const pt = projectToScreen(azList[i], el, proj, width, height)
       if (!penDown) {
         ctx.moveTo(pt.x, pt.y)
         penDown = true
@@ -340,6 +357,13 @@ function drawRidgelines(
       ctx.strokeStyle = spec.color
       ctx.lineWidth = spec.w * scale
       ctx.stroke()
+    }
+
+    // Update front occlusion mask for farther bands
+    for (let i = 0; i <= samples; i++) {
+      if (bandVals[i] > frontMask[i]) {
+        frontMask[i] = bandVals[i]
+      }
     }
   }
 }

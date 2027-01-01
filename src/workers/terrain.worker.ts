@@ -6,6 +6,7 @@ import {
   tilesForRadius,
 } from '../lib/dem'
 import { EARTH_RADIUS_M, EFFECTIVE_RADIUS_M } from '../lib/geo'
+import { decodePngRgb } from '../lib/png'
 
 const DEG2RAD = Math.PI / 180
 const RAD2DEG = 180 / Math.PI
@@ -17,6 +18,7 @@ interface WorkerRequest {
   lat: number
   lon: number
   eyeEle: number
+  isLiveGps?: boolean
 }
 
 interface WorkerResponse {
@@ -46,6 +48,105 @@ function cacheSet(key: string, data: Float32Array) {
   tileCache.set(key, data)
 }
 
+/**
+ * Fallback Canvas decoder for older browsers lacking DecompressionStream.
+ */
+async function decodeViaCanvas(buffer: ArrayBuffer): Promise<Float32Array | null> {
+  const blob = new Blob([buffer], { type: 'image/png' })
+  let bitmap: ImageBitmap
+  try {
+    bitmap = await createImageBitmap(blob, {
+      colorSpaceConversion: 'none',
+      premultiplyAlpha: 'none',
+    })
+  } catch {
+    bitmap = await createImageBitmap(blob)
+  }
+
+  const canvas = new OffscreenCanvas(TILE_SIZE, TILE_SIZE)
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) {
+    bitmap.close()
+    return null
+  }
+  ctx.drawImage(bitmap, 0, 0, TILE_SIZE, TILE_SIZE)
+  bitmap.close()
+
+  const { data } = ctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE)
+  const rawElev = new Float32Array(TILE_SIZE * TILE_SIZE)
+  for (let i = 0, p = 0; i < rawElev.length; i++, p += 4) {
+    const a = data[p + 3]
+    const h = decodeTerrarium(data[p], data[p + 1], data[p + 2])
+    rawElev[i] = a < 250 || h < -100 || h > 5000 ? 0 : h
+  }
+  return rawElev
+}
+
+/**
+ * Removes isolated DSM artifacts (skyscrapers, smokestacks, bridges, SRTM radar spikes)
+ * while preserving genuine continuous mountain ridges and peaks.
+ */
+function despikeTile(elev: Float32Array, z: number): Float32Array {
+  const out = new Float32Array(elev)
+  const neighbors = new Float32Array(8)
+  const ridgeThreshold = z >= 12 ? 32 : z === 11 ? 58 : 110
+  const clusterThreshold = z >= 12 ? 46 : z === 11 ? 82 : 160
+
+  for (let y = 1; y < TILE_SIZE - 1; y++) {
+    const row = y * TILE_SIZE
+    for (let x = 1; x < TILE_SIZE - 1; x++) {
+      const idx = row + x
+      const v = elev[idx]
+
+      neighbors[0] = elev[idx - TILE_SIZE - 1]
+      neighbors[1] = elev[idx - TILE_SIZE]
+      neighbors[2] = elev[idx - TILE_SIZE + 1]
+      neighbors[3] = elev[idx - 1]
+      neighbors[4] = elev[idx + 1]
+      neighbors[5] = elev[idx + TILE_SIZE - 1]
+      neighbors[6] = elev[idx + TILE_SIZE]
+      neighbors[7] = elev[idx + TILE_SIZE + 1]
+
+      neighbors.sort()
+      const secondHighest = neighbors[6]
+      const upperMedian = neighbors[4]
+
+      if (!Number.isFinite(v) || v < -80 || v > 5000) {
+        out[idx] = upperMedian
+      } else if (v > secondHighest + ridgeThreshold) {
+        out[idx] = secondHighest + ridgeThreshold * 0.25
+      } else if (z >= 11 && v > upperMedian + clusterThreshold) {
+        out[idx] = upperMedian + clusterThreshold * 0.35
+      }
+    }
+  }
+
+  return out
+}
+
+/**
+ * Circular angular despike guard on a 720-bin (0.5° step) horizon band:
+ * eliminates residual narrow needle spikes (<=1.5° wide) caused by urban DSM edges.
+ */
+function despikeHorizonBand(band: Float32Array, maxJumpDeg: number): void {
+  const n = band.length
+  const copy = new Float32Array(band)
+  for (let i = 0; i < n; i++) {
+    const cur = copy[i]
+    if (cur <= -44) continue
+    const l2 = copy[(i - 2 + n) % n]
+    const l3 = copy[(i - 3 + n) % n]
+    const r2 = copy[(i + 2) % n]
+    const r3 = copy[(i + 3) % n]
+    const leftRef = Math.max(l2, l3)
+    const rightRef = Math.max(r2, r3)
+    const sideMax = Math.max(leftRef, rightRef)
+    if (sideMax > -44 && cur - sideMax > maxJumpDeg) {
+      band[i] = sideMax + maxJumpDeg * 0.35
+    }
+  }
+}
+
 async function fetchTileElevation(
   z: number,
   x: number,
@@ -59,23 +160,26 @@ async function fetchTileElevation(
   try {
     const res = await fetch(terrariumTileUrl(z, x, y), { mode: 'cors', signal })
     if (!res.ok) return null
-    const blob = await res.blob()
-    const bitmap = await createImageBitmap(blob)
+    const buffer = await res.arrayBuffer()
 
-    const canvas = new OffscreenCanvas(TILE_SIZE, TILE_SIZE)
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) {
-      bitmap.close()
-      return null
+    let rawElev: Float32Array | null = null
+    try {
+      const png = await decodePngRgb(buffer)
+      if (png.width === TILE_SIZE && png.height === TILE_SIZE) {
+        rawElev = new Float32Array(TILE_SIZE * TILE_SIZE)
+        const rgb = png.rgb
+        for (let i = 0, p = 0; i < rawElev.length; i++, p += 3) {
+          const h = decodeTerrarium(rgb[p], rgb[p + 1], rgb[p + 2])
+          rawElev[i] = h < -100 || h > 5000 ? 0 : h
+        }
+      }
+    } catch {
+      rawElev = await decodeViaCanvas(buffer)
     }
-    ctx.drawImage(bitmap, 0, 0, TILE_SIZE, TILE_SIZE)
-    bitmap.close()
 
-    const { data } = ctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE)
-    const elev = new Float32Array(TILE_SIZE * TILE_SIZE)
-    for (let i = 0, p = 0; i < elev.length; i++, p += 4) {
-      elev[i] = decodeTerrarium(data[p], data[p + 1], data[p + 2])
-    }
+    if (!rawElev) return null
+
+    const elev = despikeTile(rawElev, z)
     cacheSet(key, elev)
     return elev
   } catch {
@@ -137,7 +241,7 @@ async function fetchTilesConcurrent(
 let activeAbort: AbortController | null = null
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
-  const { requestId, lat, lon, eyeEle: requestedEyeEle } = event.data
+  const { requestId, lat, lon, eyeEle: requestedEyeEle, isLiveGps } = event.data
 
   if (activeAbort) activeAbort.abort()
   const abort = new AbortController()
@@ -155,10 +259,15 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const tilesLoaded = await fetchTilesConcurrent(allTiles, abort.signal, 6)
   if (abort.signal.aborted) return
 
-  // Determine accurate ground eye height so nearby ground doesn't block everything
+  // Use DEM ground elevation (+2.5m eye height) in the same MSL datum for live GPS,
+  // avoiding Taiwan's ~+22m WGS84 ellipsoidal geoid offset from browser coords.altitude.
   const groundEle = sampleElevation(lat, lon, 12) ?? sampleElevation(lat, lon, 11)
   const eyeEle =
-    groundEle !== null ? Math.max(requestedEyeEle, groundEle + 2.0) : requestedEyeEle
+    groundEle !== null
+      ? isLiveGps
+        ? groundEle + 2.5
+        : Math.max(requestedEyeEle, groundEle + 2.0)
+      : requestedEyeEle
 
   const bandAngles = DEM_BANDS.map(() => new Float32Array(bins).fill(-45))
   const maxAngles = new Float32Array(bins).fill(-45)
@@ -182,7 +291,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     return
   }
 
-  // Precompute local degree-per-meter scale
   const degPerMeterLat = RAD2DEG / EARTH_RADIUS_M
   const degPerMeterLon = RAD2DEG / (EARTH_RADIUS_M * Math.cos(lat * DEG2RAD))
 
@@ -219,6 +327,18 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     maxAngles[b] = overallMax
     horizonDistKm[b] = bestDistKm
+  }
+
+  // Guard against residual narrow urban/DSM needle spikes on near & mid bands
+  despikeHorizonBand(bandAngles[0], 1.8)
+  despikeHorizonBand(bandAngles[1], 2.5)
+  for (let b = 0; b < bins; b++) {
+    maxAngles[b] = Math.max(
+      bandAngles[0][b],
+      bandAngles[1][b],
+      bandAngles[2][b],
+      bandAngles[3][b],
+    )
   }
 
   if (abort.signal.aborted) return
