@@ -574,9 +574,9 @@ function drawEditorialLabels(
 
   const nameSize = Math.round(14 * scale)
   const metaSize = Math.round(10 * scale)
-  const topSafe = Math.round(52 * scale)
+  const topSafe = Math.round(28 * scale)
   const bottomSafe = height - Math.round((options.showCaptionBar ? 74 : 28) * scale)
-  const tiers = [42, 86, 130, 174, 218].map((t) => Math.round(t * scale))
+  const tiers = [24, 56, 94, 136, 178].map((t) => Math.round(t * scale))
 
   for (const item of visible) {
     const { candidate, x, y } = item
@@ -847,7 +847,7 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
     viewpoint,
   } = params
 
-  const scale = params.uiScale ?? Math.max(0.85, Math.min(2.6, Math.min(width, height) / 420))
+  const scale = params.uiScale ?? Math.max(0.88, Math.min(1.22, Math.min(width, height) / 480))
 
   ctx.clearRect(0, 0, width, height)
 

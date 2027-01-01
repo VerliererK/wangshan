@@ -12,7 +12,7 @@ export interface DemBandSpec {
  * ~40-50 Terrarium tiles total (~4-6 MB), cached by both Worker LRU and PWA Service Worker.
  */
 export const DEM_BANDS: DemBandSpec[] = [
-  { zoom: 12, minDistM: 280, maxDistM: 3500, stepM: 45 },
+  { zoom: 12, minDistM: 120, maxDistM: 3500, stepM: 35 },
   { zoom: 11, minDistM: 3500, maxDistM: 14000, stepM: 200 },
   { zoom: 10, minDistM: 14000, maxDistM: 45000, stepM: 500 },
   { zoom: 9, minDistM: 45000, maxDistM: 120000, stepM: 1100 },

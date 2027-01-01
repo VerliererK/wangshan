@@ -89,8 +89,8 @@ async function decodeViaCanvas(buffer: ArrayBuffer): Promise<Float32Array | null
 function despikeTile(elev: Float32Array, z: number): Float32Array {
   const out = new Float32Array(elev)
   const neighbors = new Float32Array(8)
-  const ridgeThreshold = z >= 12 ? 32 : z === 11 ? 58 : 110
-  const clusterThreshold = z >= 12 ? 46 : z === 11 ? 82 : 160
+  const ridgeThreshold = z >= 12 ? 42 : z === 11 ? 68 : 120
+  const clusterThreshold = z >= 12 ? 60 : z === 11 ? 95 : 175
 
   for (let y = 1; y < TILE_SIZE - 1; y++) {
     const row = y * TILE_SIZE
