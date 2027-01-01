@@ -5,6 +5,7 @@ export interface DemBandSpec {
   minDistM: number
   maxDistM: number
   stepM: number
+  dtmStepM: number
 }
 
 /**
@@ -12,21 +13,21 @@ export interface DemBandSpec {
  * with low bandwidth & battery (~45-55 Terrarium tiles total, cached by Worker LRU & SW).
  */
 export const DEM_BANDS: DemBandSpec[] = [
-  { zoom: 13, minDistM: 120, maxDistM: 1500, stepM: 22 },
-  { zoom: 12, minDistM: 1500, maxDistM: 3800, stepM: 50 },
-  { zoom: 11, minDistM: 3800, maxDistM: 9000, stepM: 140 },
-  { zoom: 11, minDistM: 9000, maxDistM: 18000, stepM: 240 },
-  { zoom: 10, minDistM: 18000, maxDistM: 45000, stepM: 500 },
-  { zoom: 9, minDistM: 45000, maxDistM: 120000, stepM: 1100 },
+  { zoom: 13, minDistM: 120, maxDistM: 1500, stepM: 22, dtmStepM: 10 },
+  { zoom: 12, minDistM: 1500, maxDistM: 3800, stepM: 50, dtmStepM: 10 },
+  { zoom: 11, minDistM: 3800, maxDistM: 9000, stepM: 140, dtmStepM: 50 },
+  { zoom: 11, minDistM: 9000, maxDistM: 18000, stepM: 240, dtmStepM: 50 },
+  { zoom: 10, minDistM: 18000, maxDistM: 45000, stepM: 500, dtmStepM: 200 },
+  { zoom: 9, minDistM: 45000, maxDistM: 120000, stepM: 1100, dtmStepM: 200 },
 ]
 
 /**
- * 12 logarithmic distance shells (km) for monotonic cumulative line-of-sight occlusion.
+ * Logarithmic distance shells (km) for monotonic cumulative line-of-sight occlusion.
  * Eliminates intra-band blind spots and discontinuous horizonDistKm interpolation bugs.
  */
-export const OCCLUSION_SHELL_KM: number[] = [
-  0.22, 0.4, 0.7, 1.2, 2.0, 3.2, 5.5, 9.0, 15, 25, 45, 85,
-]
+export const OCCLUSION_SHELL_KM = Array.from({ length: 142 }, (_, i) =>
+  0.12 * 1.05 ** i,
+)
 
 export function terrariumTileUrl(z: number, x: number, y: number): string {
   return `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`

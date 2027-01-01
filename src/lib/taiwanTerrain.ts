@@ -1,0 +1,108 @@
+import { coefficients, tileIds } from '../data/dtm/tiles.ts'
+import { latLonToTileFloat } from './dem.ts'
+
+const side = 256
+const stride = side + 1
+const cache = new Map<string, Int16Array>()
+
+// The MOI 2025 raster has an interior NoData block around 加里山. Fetch
+// only intersecting Terrarium tiles, also for rays from outside this block.
+export function intersectsDtmVoid({ z, x, y }: { z: number; x: number; y: number }) {
+  const nw = latLonToTileFloat(24.575, 121.003, z)
+  const se = latLonToTileFloat(24.443, 121.138, z)
+  return x + 1 >= nw.tx && x <= se.tx && y + 1 >= nw.ty && y <= se.ty
+}
+
+// Evaluate the fitted transverse Mercator transform in Horner form.
+export function dtmPixel(lat: number, lon: number) {
+  const u = lon - 121
+  const v = lat - 23.5
+  let x = 0
+  let y = 0
+  let k = coefficients.length
+  for (let i = 4; i >= 0; i--) {
+    let a = 0
+    let b = 0
+    for (let j = 4 - i; j >= 0; j--) {
+      const c = coefficients[--k]
+      a = a * v + c[0]
+      b = b * v + c[1]
+    }
+    x = x * u + a
+    y = y * u + b
+  }
+  return { x, y }
+}
+
+async function loadTile(url: string, signal: AbortSignal) {
+  let tile = cache.get(url)
+  if (!tile) {
+    const response = await fetch(url, { signal })
+    if (!response.ok || !response.body) throw new Error('Missing DTM')
+    const stream = response.body.pipeThrough(new DecompressionStream('gzip'))
+    const bytes = await new Response(stream).arrayBuffer()
+    if (bytes.byteLength !== stride * stride * 2) throw new Error('Invalid DTM')
+    tile = new Int16Array(bytes)
+    for (let i = 0; i < tile.length; i += stride) {
+      for (let j = i + 1; j < i + stride; j++) tile[j] += tile[j - 1]
+    }
+  }
+  cache.delete(url)
+  cache.set(url, tile)
+  if (cache.size > 48) cache.delete(cache.keys().next().value!)
+  return tile
+}
+
+export async function loadTaiwanTerrain(base: string, lat: number, lon: number, signal: AbortSignal) {
+  if (typeof DecompressionStream === 'undefined' || lat < 21.5 || lat > 25.5 || Math.abs(lon - 121) > 1.2) return null
+  const center = dtmPixel(lat, lon)
+  const tiles = new Map<number, Int16Array>()
+  const pending: number[] = []
+  // Each scale covers a different distance band. Allow 2% for the local
+  // tangent-plane approximation plus one sample for bilinear interpolation.
+  for (const [scale, radius] of [[1, 3800], [4, 18000], [16, 120000]]) {
+    const span = scale * side
+    for (const id of tileIds[scale]) {
+      const dx = Math.abs(center.x - (id % 100 + 0.5) * span)
+      const dy = Math.abs(center.y - (Math.floor(id / 100) + 0.5) * span)
+      if (Math.hypot(Math.max(0, dx - span / 2), Math.max(0, dy - span / 2)) <= radius * 1.02 / 20 + scale) {
+        pending.push(scale * 10000 + id)
+      }
+    }
+  }
+  if (!pending.some(key => key < 20000)) return null
+  let complete = true
+  async function load() {
+    while (pending.length && !signal.aborted) {
+      const key = pending.shift()!
+      const path = Math.floor(key / 10000) + '-' + key % 10000 + '.dtm'
+      try {
+        tiles.set(key, await loadTile(base + path, signal))
+      } catch {
+        complete = false
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 6 }, load))
+  if (signal.aborted || !tiles.size) return null
+
+  function sample(lat: number, lon: number, zoom: number) {
+    const scale = zoom >= 12 ? 1 : zoom === 11 ? 4 : 16
+    const pixel = dtmPixel(lat, lon)
+    const x = (pixel.x + 0.5) / scale - 0.5
+    const y = (pixel.y + 0.5) / scale - 0.5
+    if (x < 0 || y < 0 || x * scale >= 10035 || y * scale >= 18852) return null
+    const tile = tiles.get(scale * 10000 + Math.floor(y / side) * 100 + Math.floor(x / side))
+    if (!tile) return null
+    const i = Math.floor(y) % side * stride + Math.floor(x) % side
+    const a = tile[i]
+    const b = tile[i + 1]
+    const c = tile[i + stride]
+    const d = tile[i + stride + 1]
+    if (Math.min(a, b, c, d) === -32768) return null
+    const fx = x - Math.floor(x)
+    const fy = y - Math.floor(y)
+    return (a + fx * (b - a)) * (1 - fy) + (c + fx * (d - c)) * fy
+  }
+  return { sample, count: tiles.size, complete: complete && sample(lat, lon, 13) !== null }
+}

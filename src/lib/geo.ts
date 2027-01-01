@@ -93,7 +93,7 @@ export function sampleHorizonBand(band: Float32Array, stepDeg: number, bearingDe
 
 /**
  * Evaluate whether a peak is occluded by a closer terrain ridge using monotonic cumulative
- * occlusion shells strictly in front of the peak (by >=20% and >=160m so a summit's own
+ * occlusion shells strictly in front of the peak (by >=4% and >=80m so a summit's own
  * front shoulder or the observer's immediate summit apron never falsely self-occludes).
  */
 export function isPeakOccluded(
@@ -104,27 +104,28 @@ export function isPeakOccluded(
 ): boolean {
   if (!horizon || distM < 180) return false
   const distKm = distM / 1000
-  const maxCheckKm = Math.min(distKm * 0.8, distKm - 0.16)
+  const maxCheckKm = Math.min(distKm * 0.96, distKm - 0.08)
 
   const shells = horizon.occlusionShells
   const radii = horizon.occlusionShellRadiiKm
   if (!shells || !radii || shells.length === 0) return false
 
-  let shellIdx = -1
-  for (let i = 0; i < radii.length; i++) {
-    if (radii[i] <= maxCheckKm) {
-      shellIdx = i
-    } else {
-      break
-    }
+  // Upper bound: never interpolate with a shell reaching behind this summit.
+  let low = 0
+  let high = radii.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (radii[mid] <= maxCheckKm) low = mid + 1
+    else high = mid
   }
+  const shellIdx = low - 1
   if (shellIdx < 0) return false
 
   const blockingAngle = sampleHorizonBand(shells[shellIdx], horizon.stepDeg, bearingDeg)
   if (blockingAngle <= -44) return false
 
-  // Conservative ~16m DEM/canopy vertical tolerance + 0.26° angular floor
-  const toleranceDeg = Math.max(0.26, Math.atan2(16, distM) * RAD2DEG)
+  // Allow for grid smoothing at summits and angular sampling of distant terrain.
+  const toleranceDeg = Math.max(0.1, Math.atan2(14, distM) * RAD2DEG)
   return elevDeg + toleranceDeg < blockingAngle
 }
 

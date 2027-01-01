@@ -9,6 +9,7 @@ import {
 import { EARTH_RADIUS_M, EFFECTIVE_RADIUS_M } from '../lib/geo.ts'
 import { loadLocalTerrain } from '../lib/localTerrain.ts'
 import { decodePngRgb } from '../lib/png.ts'
+import { intersectsDtmVoid, loadTaiwanTerrain } from '../lib/taiwanTerrain.ts'
 
 const DEG2RAD = Math.PI / 180
 const RAD2DEG = 180 / Math.PI
@@ -16,6 +17,7 @@ const TILE_SIZE = 256
 const MAX_CACHED_TILES = 220
 
 interface WorkerRequest {
+  dtmBase?: string
   requestId: number
   lat: number
   lon: number
@@ -125,27 +127,12 @@ function despikeTile(elev: Float32Array, z: number): Float32Array {
   return out
 }
 
-/**
- * Circular angular despike guard on a 720-bin (0.5° step) horizon band:
- * eliminates residual narrow needle spikes (<=1.5° wide) caused by urban DSM edges.
- */
-function despikeHorizonBand(band: Float32Array, maxJumpDeg: number): void {
-  const n = band.length
-  const copy = new Float32Array(band)
-  for (let i = 0; i < n; i++) {
-    const cur = copy[i]
-    if (cur <= -44) continue
-    const l2 = copy[(i - 2 + n) % n]
-    const l3 = copy[(i - 3 + n) % n]
-    const r2 = copy[(i + 2) % n]
-    const r3 = copy[(i + 3) % n]
-    const leftRef = Math.max(l2, l3)
-    const rightRef = Math.max(r2, r3)
-    const sideMax = Math.max(leftRef, rightRef)
-    if (sideMax > -44 && cur - sideMax > maxJumpDeg) {
-      band[i] = sideMax + maxJumpDeg * 0.35
-    }
-  }
+/** Limit only a single isolated bin. Consecutive high samples may be real spires. */
+function isolatedSpikeLimit(band: Float32Array, i: number, jump: number) {
+  const left = band[(i + band.length - 1) % band.length]
+  const right = band[(i + 1) % band.length]
+  const high = Math.max(left, right)
+  return Math.min(left, right) > -44 && band[i] - high > jump ? high + jump * 0.35 : Infinity
 }
 
 async function fetchTileElevation(
@@ -274,18 +261,25 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
   }
 
+  const national = event.data.dtmBase
+    ? await loadTaiwanTerrain(event.data.dtmBase, lat, lon, abort.signal)
+    : null
+  if (abort.signal.aborted) return
+  const remoteTiles = national?.complete ? allTiles.filter(intersectsDtmVoid) : allTiles
+  const fallback = (lat: number, lon: number, zoom: number) =>
+    national?.sample(lat, lon, zoom) ?? (remoteTiles.length ? sampleElevation(lat, lon, zoom) : null)
   const [remoteCount, terrain] = await Promise.all([
-    fetchTilesConcurrent(allTiles, abort.signal, 6),
-    loadLocalTerrain(lat, lon, abort.signal, sampleElevation),
+    fetchTilesConcurrent(remoteTiles, abort.signal),
+    loadLocalTerrain(lat, lon, abort.signal, fallback),
   ])
-  const tilesLoaded = remoteCount + (terrain ? 1 : 0)
+  const tilesLoaded = (national?.count ?? 0) + remoteCount + (terrain ? 1 : 0)
   if (abort.signal.aborted) return
 
   // Use DEM ground elevation (+2.5m eye height) in the same MSL datum for live GPS,
   // avoiding Taiwan's ~+22m WGS84 ellipsoidal geoid offset from browser coords.altitude.
   // For curated viewpoints, add +1.8m standing human camera height above summit ground.
   const groundEle =
-    (terrain ?? sampleElevation)(lat, lon, 13) ??
+    (terrain ?? fallback)(lat, lon, 13) ??
     sampleElevation(lat, lon, 12) ??
     sampleElevation(lat, lon, 11)
   const eyeEle =
@@ -296,7 +290,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       : requestedEyeEle + 1.6
 
   const bandAngles = DEM_BANDS.map(() => new Float32Array(bins).fill(-45))
-  const occlusionShells = OCCLUSION_SHELL_KM.map(() => new Float32Array(bins).fill(-45))
+  // One backing store keeps transfer costs low even with closely spaced shells.
+  const cumulative = new Float32Array(OCCLUSION_SHELL_KM.length * bins).fill(-45)
+  const occlusionShells = OCCLUSION_SHELL_KM.map((_, i) => cumulative.subarray(i * bins, (i + 1) * bins))
   const shellLimitsM = OCCLUSION_SHELL_KM.map((km) => km * 1000)
   const maxAngles = new Float32Array(bins).fill(-45)
   const horizonDistKm = new Float32Array(bins).fill(0)
@@ -322,9 +318,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   const degPerMeterLat = RAD2DEG / EARTH_RADIUS_M
-  const degPerMeterLon = RAD2DEG / (EARTH_RADIUS_M * Math.cos(lat * DEG2RAD))
 
-  for (let b = 0; b < bins; b++) {
+  function trace(b: number, nearLimit = Infinity, secondLimit = Infinity) {
     const azRad = b * stepDeg * DEG2RAD
     const sinAz = Math.sin(azRad)
     const cosAz = Math.cos(azRad)
@@ -338,8 +333,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       let bandMax = -45
 
       // Half-cell spacing captures steep crests between consecutive grid posts.
+      const limit = bandIdx === 0 ? nearLimit : bandIdx === 1 ? secondLimit : Infinity
       const local = band.zoom >= 12 ? terrain : null
-      const stepM = local ? 10 : band.stepM
+      const stepM = local ? 10 : national ? band.dtmStepM : band.stepM
       for (let d = band.minDistM; d <= band.maxDistM; d += stepM) {
         while (shellIdx < shellLimitsM.length && d > shellLimitsM[shellIdx]) {
           occlusionShells[shellIdx][b] = overallMax
@@ -347,12 +343,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         }
 
         const sLat = lat + d * cosAz * degPerMeterLat
-        const sLon = lon + d * sinAz * degPerMeterLon
-        const h = (local ?? sampleElevation)(sLat, sLon, band.zoom)
+        // Invert the same mean-latitude projection used by geoOffsetM for labels.
+        const sLon = lon + d * sinAz * degPerMeterLat / Math.cos((lat + sLat) * 0.5 * DEG2RAD)
+        const h = (local ?? fallback)(sLat, sLon, band.zoom)
         if (h === null) continue
 
         const drop = (d * d) / (2 * EFFECTIVE_RADIUS_M)
-        const angle = Math.atan2(h - eyeEle - drop, d) * RAD2DEG
+        const angle = Math.min(limit, Math.atan2(h - eyeEle - drop, d) * RAD2DEG)
 
         if (angle > bandMax) bandMax = angle
         if (angle > overallMax) {
@@ -373,15 +370,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     horizonDistKm[b] = bestDistKm
   }
 
-  // Only guard against extreme isolated needle glitches (>6° jump in <=1.5° width)
-  despikeHorizonBand(bandAngles[0], 6.0)
-  despikeHorizonBand(bandAngles[1], 5.5)
+  for (let b = 0; b < bins; b++) trace(b)
+  // Recompute rare affected rays so the drawn line, blocking angles and
+  // reported horizon distance all refer to the same corrected profile.
   for (let b = 0; b < bins; b++) {
-    let m = -45
-    for (let i = 0; i < bandAngles.length; i++) {
-      if (bandAngles[i][b] > m) m = bandAngles[i][b]
-    }
-    maxAngles[b] = m
+    const near = isolatedSpikeLimit(bandAngles[0], b, 6)
+    const second = isolatedSpikeLimit(bandAngles[1], b, 5.5)
+    if (near < Infinity || second < Infinity) trace(b, near, second)
   }
 
   if (abort.signal.aborted) return
@@ -406,7 +401,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     horizonDistKm.buffer,
     maxAngles.buffer,
     ...bandAngles.map((a) => a.buffer),
-    ...occlusionShells.map((s) => s.buffer),
+    cumulative.buffer,
   ]
   ;(self as unknown as { postMessage: (msg: WorkerResponse, transfer: Transferable[]) => void }).postMessage(
     response,

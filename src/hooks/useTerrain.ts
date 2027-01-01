@@ -92,6 +92,7 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
     const nextId = ++reqIdRef.current
     setState({ horizon: null, tilesLoaded: 0, status: 'loading' })
     workerRef.current.postMessage({
+      dtmBase: new URL('dtm/2025/', document.baseURI).href,
       requestId: nextId,
       lat: viewpoint.lat,
       lon: viewpoint.lon,

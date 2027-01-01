@@ -190,7 +190,7 @@ export function SettingsSheet({
           </span>
         </div>
         <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
-          近景網格採用內政部 2025 年 20 公尺地形模型（政府資料開放授權條款第 1 版），經裁切及內插。
+          地形採用內政部 2025 年 20 公尺地形模型（政府資料開放授權條款第 1 版），經分級取樣及內插，缺圖時使用 Terrarium。
           山頭座標 © OpenStreetMap contributors（ODbL）。
         </div>
       </div>

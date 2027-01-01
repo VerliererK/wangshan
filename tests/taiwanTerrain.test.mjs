@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+import test from 'node:test'
+import { gunzipSync } from 'node:zlib'
+import { tileIds } from '../src/data/dtm/tiles.ts'
+import { TAIWAN_PRESETS } from '../src/data/presets.ts'
+import { dtmPixel, intersectsDtmVoid, loadTaiwanTerrain } from '../src/lib/taiwanTerrain.ts'
+import { computePeakCandidates, isPeakOccluded } from '../src/lib/geo.ts'
+import { latLonToTileFloat } from '../src/lib/dem.ts'
+
+const base = new URL('../public/dtm/2025/', import.meta.url)
+const peaks = JSON.parse(readFileSync(new URL('../public/data/peaks-tw.json', import.meta.url))).peaks
+
+test('every advertised DTM tile decompresses with its east and south borders', () => {
+  const files = new Set(readdirSync(base))
+  for (const [scale, ids] of Object.entries(tileIds)) {
+    for (const id of ids) {
+      const file = scale + '-' + id + '.dtm'
+      assert.ok(files.delete(file), file)
+      assert.equal(gunzipSync(readFileSync(new URL(file, base))).length, 257 * 257 * 2)
+    }
+  }
+  assert.equal(files.size, 0)
+})
+
+test('WGS84 matches independent PROJ and bilinear MOI samples across Taiwan', async t => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url)
+    return new Response(readFileSync(new URL(url)))
+  })
+  const signal = new AbortController().signal
+  for (const [lat, lon, x, y, h] of [
+    [25.17070, 121.55344, 7740.3679, 718.0290, 1115.797],
+    [24.14217, 121.28422, 6395.2610, 6418.1252, 3126.697],
+    [23.46999, 120.95727, 4732.7481, 10141.5652, 3943.944],
+    [23.302, 121.33, 6638.6728, 11069.8219, 136],
+    [22.627, 120.758, 3707.2168, 14807.9540, 2683.795],
+    [22.62765, 120.30125, 1359.6658, 14796.9402, 3],
+  ]) {
+    const pixel = dtmPixel(lat, lon)
+    assert.ok(Math.hypot(pixel.x - x, pixel.y - y) < 0.001)
+    requests.length = 0
+    const terrain = await loadTaiwanTerrain(base.href, lat, lon, signal)
+    assert.equal(terrain.complete, true)
+    assert.ok(Math.abs(terrain.sample(lat, lon, 13) - h) < 0.03)
+    assert.ok(requests.length < 32)
+    requests.length = 0
+    await loadTaiwanTerrain(base.href, lat, lon, signal)
+    assert.equal(requests.length, 0)
+  }
+  const lat = 23.82206446, lon = 121.08343065
+  const seam = await loadTaiwanTerrain(base.href, lat, lon, signal)
+  for (const dy of [-1e-7, 1e-7]) {
+    for (const dx of [-1e-7, 1e-7]) {
+      assert.ok(Math.abs(seam.sample(lat + dy, lon + dx, 12) - 1335) < 0.02)
+    }
+  }
+})
+
+test('missing, corrupt and cancelled tiles never become zero elevation', async t => {
+  const controller = new AbortController()
+  let n = 0
+  t.mock.method(globalThis, 'fetch', async () => ++n % 2
+    ? new Response('invalid')
+    : new Response(null, { status: 404 }))
+  const load = () => loadTaiwanTerrain('https://example.invalid/', 24.14217, 121.28422, controller.signal)
+  assert.equal(await load(), null)
+  assert.ok(n > 0)
+  controller.abort()
+  n = 0
+  assert.equal(await load(), null)
+  assert.equal(n, 0)
+  for (const z of [9, 10, 11, 12, 13]) {
+    const { tx, ty } = latLonToTileFloat(24.51081, 121.01243, z)
+    assert.equal(intersectsDtmVoid({ z, x: Math.floor(tx), y: Math.floor(ty) }), true)
+  }
+})
+
+test('near and far shells cannot use the summit itself or terrain behind it', () => {
+  const h = {
+    stepDeg: 180,
+    occlusionShellRadiiKm: [0.14, 0.24, 1, 19.3, 20],
+    occlusionShells: [2, 10, 12, 20, 25].map(angle => Float32Array.of(angle, angle)),
+  }
+  assert.equal(isPeakOccluded(h, 359, 3, 250), false)
+  assert.equal(isPeakOccluded(h, 359, -3, 250), true)
+  assert.equal(isPeakOccluded(h, 0, 15, 20000), false)
+  assert.equal(isPeakOccluded(h, 0, 8, 20000), true)
+})
+
+test('worker traces near spires, distant blockers and monotonic shells on real tiles', async t => {
+  const worker = {}
+  globalThis.self = worker
+  t.after(() => { delete globalThis.self })
+  const remote = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).startsWith('file:')) return new Response(readFileSync(new URL(url)))
+    remote.push(url)
+    return new Response(null, { status: 503 })
+  })
+  await import('../src/workers/terrain.worker.ts')
+  for (const [id, visible, hidden] of [
+    ['songxuelou', ['合歡尖山', '合歡東峰', '合歡山主峰'], ['合歡山北峰', '合歡西峰']],
+    ['qixingshan', ['七星山東峰', '大屯山'], []],
+    ['xiangshan', ['拇指山'], []],
+    ['ogasawara', ['大塔山'], []],
+    ['yushan-main', ['玉山東峰'], []],
+  ]) {
+    const v = TAIWAN_PRESETS.find(p => p.id === id)
+    let h
+    remote.length = 0
+    worker.postMessage = (msg, transfer) => { h = structuredClone(msg, { transfer }) }
+    await worker.onmessage({ data: { ...v, requestId: 1, eyeEle: v.ele, dtmBase: base.href } })
+    assert.equal(h.status, 'ready')
+    assert.ok(remote.length < 10)
+    const candidates = computePeakCandidates(peaks, v, 80, h)
+    for (const name of [...visible, ...hidden]) {
+      const c = candidates.find(c => c.peak.n === name)
+      assert.equal(c?.occluded, hidden.includes(name), name)
+    }
+    for (let bin = 0; bin < h.bins; bin++) {
+      let last = -45
+      for (const shell of h.occlusionShells) {
+        assert.ok(shell[bin] >= last && shell[bin] <= h.maxAngles[bin])
+        last = shell[bin]
+      }
+      assert.equal(h.maxAngles[bin], Math.max(...h.bandAngles.map(b => b[bin])))
+    }
+  }
+})

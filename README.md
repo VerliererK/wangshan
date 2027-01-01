@@ -5,7 +5,7 @@
 ## 核心特色
 
 * **即時 AR 相機認山頭**
-  * 透過裝置 GPS 與 3D 歐拉角姿態換算（同時支援手機直拍與橫拍），搭配 AWS Open Data 高程圖磚（Terrarium DEM）在 Web Worker 計算真實地形天際線與山脊遮蔽。
+  * 透過裝置 GPS 與 3D 歐拉角姿態換算（同時支援手機直拍與橫拍），搭配內政部 20m DTM 與 Terrarium 備援圖磚在 Web Worker 計算真實地形天際線與山脊遮蔽。
   * **單指拖曳微調方位／仰角**、**雙指縮放校正鏡頭 FOV**，輕鬆克服山區手機羅盤偏移。
 * **先定格微調，再輸出高清無雜訊 IG 圖**
   * 按下快門後立即定格畫面並暫停相機省電，可在靜止照片上細調稜線對齊，**點擊任一山名可單獨隱藏**不需要的小山頭。
@@ -18,7 +18,7 @@
   * 靜止畫面跳過重繪（Dirty-check），零 React 每幀重渲染。
   * 內建 **省電模式**（限制相機 `720p / 24fps` 與 Canvas `30fps`）。
   * 進入定格編輯或切換背景分頁時自動暫停／釋放相機與 GPS 監聽。
-  * 移動超過 150 公尺才重新計算 DEM 天際線，已載入圖磚透過 Worker LRU 與 Service Worker 快取。
+  * 即時 GPS 移動 150 公尺或高度變化 6 公尺才重新計算 DEM 天際線。Worker 保留最近使用的圖磚，匯入照片則依拍攝點重新計算。
 
 ## 台灣山頭資料庫
 
@@ -52,9 +52,11 @@ npm run data:peaks
 
 在「中霸坪步道」或「玉山北峰」匯入照片時，先選拍攝位置，再到「視角／水平」輸入方位、仰角、水平視角和水平傾角。視角以未裁切照片為準。沒有 GPS 或焦距的照片仍需手動校準。
 
-大小霸及玉山兩區各內建一塊 4.8 × 4.8 km 的地形資料。觀測點位於區內時，前 3.8 km 的射線優先採用區內的 20 m 網格，外緣 100 m 與 Terrarium 混合。兩塊資料隨 PWA 預先快取，其他地區及遠景仍依賴 Terrarium。網格只能近似陡峭岩壁，山頂定位點與地形輪廓可能有落差。
+全台圖磚取自內政部 20m DTM，依觀測位置按需載入，不加入 PWA 預快取。近景 120m 至 3.8km 使用原始網格間距，中景至 18km、遠景至 120km 分別以 80m 和 320m 取樣。遠景混合區塊平均值和最高點，減少山脊被抹平的情況。全台圖磚以整數公尺儲存，大小霸和玉山保留原有的分米精度近景網格。地形只能近似峭壁，不含樹冠、建築和雲層。
 
-* 地形資料由內政部提供，取自[內政部 20 公尺網格數值地形模型資料](https://data.gov.tw/dataset/35430) 2025 年版，依[政府資料開放授權條款－第 1 版](https://data.gov.tw/license)利用。本站裁切、轉換為分米單位並在顯示時內插。原始資料與衍生網格適用上述授權。
-* 來源檔案為 `DEM_tawiwan_V2025.tif`，本次使用[公開鏡像](https://github.com/iche21-png/tw-moi-open-data-mirror/releases/tag/tgos-2025-pin)的全臺壓縮檔，SHA-256 為 `2e1cd738b3c3abbcfdbce79ac18a5818a6ec80aa32c2813f0e21cfd909be295c`。解壓後執行 `uv run --with rasterio python scripts/extract-dtm.py /path/to/DEM_tawiwan_V2025.tif` 可重建網格及座標轉換參數。
+加里山一帶有官方資料缺值，另有部分離島未涵蓋。Worker 會向 Terrarium 取得備援資料，圖磚失效時也會回退。若地形來源都不可用，仍可使用山峰的方位與仰角。遮蔽只取山峰前方至少 80m 且距離至少縮短 4% 的累積地形角度，並保留高度和角度容差。
+
+* 地形資料由內政部提供，取自[內政部 20 公尺網格數值地形模型資料](https://data.gov.tw/dataset/35430) 2025 年版，依[政府資料開放授權條款－第 1 版](https://data.gov.tw/license)利用。本站裁切、分級取樣並在顯示時內插。原始資料與衍生網格適用上述授權。
+* 來源檔案為 `DEM_tawiwan_V2025.tif`，本次使用[公開鏡像](https://github.com/iche21-png/tw-moi-open-data-mirror/releases/tag/tgos-2025-pin)的全臺壓縮檔，SHA-256 為 `2e1cd738b3c3abbcfdbce79ac18a5818a6ec80aa32c2813f0e21cfd909be295c`。解壓後執行 `uv run --with rasterio python scripts/tile-dtm.py /path/to/DEM_tawiwan_V2025.tif` 可重建全台圖磚與投影係數，執行 `uv run --with rasterio python scripts/extract-dtm.py /path/to/DEM_tawiwan_V2025.tif` 可重建網格及座標轉換參數。
 * 山頂與步道座標參考 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，包括[大霸尖山](https://www.openstreetmap.org/node/4705115484)、[小霸尖山](https://www.openstreetmap.org/node/1529106726)、[中霸坪附近步道](https://www.openstreetmap.org/way/575977951)及[玉山北峰](https://www.openstreetmap.org/node/625239452)。步道預設點為估計的拍攝位置。
 * 使用 Node.js 22.18 以上版本執行 `node --test tests/*.mjs`，可在無網路情況下驗證投影、原圖比例與近景地形。
