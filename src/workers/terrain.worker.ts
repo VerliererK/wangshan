@@ -9,7 +9,7 @@ import {
 import { EARTH_RADIUS_M, EFFECTIVE_RADIUS_M } from '../lib/geo.ts'
 import { loadLocalTerrain } from '../lib/localTerrain.ts'
 import { decodePngRgb } from '../lib/png.ts'
-import { intersectsDtmVoid, loadTaiwanTerrain } from '../lib/taiwanTerrain.ts'
+import { intersectsDtmVoid, loadTaiwanTerrain, projectDtmRay } from '../lib/taiwanTerrain.ts'
 
 const DEG2RAD = Math.PI / 180
 const RAD2DEG = 180 / Math.PI
@@ -324,54 +324,62 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   function trace(b: number, nearLimit = Infinity, secondLimit = Infinity) {
     const azRad = b * stepDeg * DEG2RAD
-    const sinAz = Math.sin(azRad)
-    const cosAz = Math.cos(azRad)
+    const east = Math.sin(azRad) * degPerMeterLat
+    const north = Math.cos(azRad) * degPerMeterLat
+    // Invert the same mean-latitude projection used by geoOffsetM for labels.
+    const location = (d: number) => {
+      const sLat = lat + d * north
+      return { lat: sLat, lon: lon + d * east / Math.cos((lat + sLat) * 0.5 * DEG2RAD) }
+    }
+    const pixelAt = national && projectDtmRay(location)
 
-    let overallMax = -45
+    // Compare slopes in the inner loop. atan is monotone, so only convert to
+    // degrees when storing a shell or band. A slope of -1 is the -45° floor.
+    let overallMax = -1
     let bestDistKm = 0
     let shellIdx = 0
 
     for (let bandIdx = 0; bandIdx < DEM_BANDS.length; bandIdx++) {
       const band = DEM_BANDS[bandIdx]
-      let bandMax = -45
+      let bandMax = -1
 
       // Half-cell spacing captures steep crests between consecutive grid posts.
       const limit = bandIdx === 0 ? nearLimit : bandIdx === 1 ? secondLimit : Infinity
+      const limitSlope = Number.isFinite(limit) ? Math.tan(limit * DEG2RAD) : Infinity
       const local = band.zoom >= 12 ? terrain : null
       const detailed = national && telephoto && bandIdx === 2
       const stepM = local || detailed ? 10 : national ? band.dtmStepM : band.stepM
       for (let d = band.minDistM; d <= band.maxDistM; d += stepM) {
         while (shellIdx < shellLimitsM.length && d > shellLimitsM[shellIdx]) {
-          occlusionShells[shellIdx][b] = overallMax
+          occlusionShells[shellIdx][b] = Math.atan(overallMax) * RAD2DEG
           shellIdx++
         }
 
-        const sLat = lat + d * cosAz * degPerMeterLat
-        // Invert the same mean-latitude projection used by geoOffsetM for labels.
-        const sLon = lon + d * sinAz * degPerMeterLat / Math.cos((lat + sLat) * 0.5 * DEG2RAD)
-        const h = (detailed ? national.sample(sLat, sLon, 12) : null) ??
-          (local ?? fallback)(sLat, sLon, band.zoom)
+        let h = !local && pixelAt ? national.samplePixel(pixelAt(d), detailed ? 12 : band.zoom) : null
+        if (h === null && (local || detailed || remoteCount)) {
+          const p = location(d)
+          h = (local ?? (detailed ? fallback : sampleElevation))(p.lat, p.lon, band.zoom)
+        }
         if (h === null) continue
 
         const drop = (d * d) / (2 * EFFECTIVE_RADIUS_M)
-        const angle = Math.min(limit, Math.atan2(h - eyeEle - drop, d) * RAD2DEG)
-
-        if (angle > bandMax) bandMax = angle
-        if (angle > overallMax) {
-          overallMax = angle
+        const slope = Math.min(limitSlope, (h - eyeEle - drop) / d)
+        if (slope > bandMax) bandMax = slope
+        if (slope > overallMax) {
+          overallMax = slope
           bestDistKm = d / 1000
         }
       }
 
-      bandAngles[bandIdx][b] = bandMax
+      bandAngles[bandIdx][b] = Math.atan(bandMax) * RAD2DEG
     }
 
     while (shellIdx < shellLimitsM.length) {
-      occlusionShells[shellIdx][b] = overallMax
+      occlusionShells[shellIdx][b] = Math.atan(overallMax) * RAD2DEG
       shellIdx++
     }
 
-    maxAngles[b] = overallMax
+    maxAngles[b] = Math.atan(overallMax) * RAD2DEG
     horizonDistKm[b] = bestDistKm
   }
 

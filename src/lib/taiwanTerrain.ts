@@ -34,6 +34,24 @@ export function dtmPixel(lat: number, lon: number) {
   return { x, y }
 }
 
+// The projected ray is smooth over 120 km. Interpolate four equally spaced
+// points in Newton form to avoid a full WGS84 transform at every 10 m step.
+export function projectDtmRay(location: (d: number) => { lat: number; lon: number }) {
+  const points = [0, 40000, 80000, 120000].map(d => {
+    const { lat, lon } = location(d)
+    return dtmPixel(lat, lon)
+  })
+  function axis([a, b, c, d]: number[]) {
+    const first = b - a
+    const second = (c - 2 * b + a) / 2
+    const third = (d - 3 * c + 3 * b - a) / 6
+    return (t: number) => a + t * (first + (t - 1) * (second + (t - 2) * third))
+  }
+  const x = axis(points.map(p => p.x))
+  const y = axis(points.map(p => p.y))
+  return (d: number) => ({ x: x(d / 40000), y: y(d / 40000) })
+}
+
 async function loadTile(url: string, signal: AbortSignal) {
   let tile = cache.get(url)
   if (!tile) {
@@ -88,9 +106,8 @@ export async function loadTaiwanTerrain(
   await Promise.all(Array.from({ length: 6 }, load))
   if (signal.aborted || !tiles.size) return null
 
-  function sample(lat: number, lon: number, zoom: number) {
+  function samplePixel(pixel: { x: number; y: number }, zoom: number) {
     const scale = zoom >= 12 ? 1 : zoom === 11 ? 4 : 16
-    const pixel = dtmPixel(lat, lon)
     const x = (pixel.x + 0.5) / scale - 0.5
     const y = (pixel.y + 0.5) / scale - 0.5
     if (x < 0 || y < 0 || x * scale >= 10035 || y * scale >= 18852) return null
@@ -106,5 +123,6 @@ export async function loadTaiwanTerrain(
     const fy = y - Math.floor(y)
     return (a + fx * (b - a)) * (1 - fy) + (c + fx * (d - c)) * fy
   }
-  return { sample, count: tiles.size, complete: complete && sample(lat, lon, 13) !== null }
+  const sample = (lat: number, lon: number, zoom: number) => samplePixel(dtmPixel(lat, lon), zoom)
+  return { sample, samplePixel, count: tiles.size, complete: complete && samplePixel(center, 13) !== null }
 }

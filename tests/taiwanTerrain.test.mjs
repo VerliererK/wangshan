@@ -4,12 +4,32 @@ import test from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import { tileIds } from '../src/data/dtm/tiles.ts'
 import { TAIWAN_PRESETS } from '../src/data/presets.ts'
-import { dtmPixel, intersectsDtmVoid, loadTaiwanTerrain } from '../src/lib/taiwanTerrain.ts'
-import { computePeakCandidates, isPeakOccluded, sampleHorizonBand } from '../src/lib/geo.ts'
+import { dtmPixel, intersectsDtmVoid, loadTaiwanTerrain, projectDtmRay } from '../src/lib/taiwanTerrain.ts'
+import { computePeakCandidates, EARTH_RADIUS_M, isPeakOccluded, sampleHorizonBand } from '../src/lib/geo.ts'
 import { latLonToTileFloat } from '../src/lib/dem.ts'
 
 const base = new URL('../public/dtm/2025/', import.meta.url)
 const peaks = JSON.parse(readFileSync(new URL('../public/data/peaks-tw.json', import.meta.url))).peaks
+
+test('projected rays agree with full per-sample transforms within a centimetre to 120 km', () => {
+  const rad = Math.PI / 180
+  for (const [lat, lon] of [[21.95, 120.8], [23.47, 120.96], [24.36, 121.44], [25.17, 121.55]]) {
+    for (let az = 0; az < 360; az += 5) {
+      const location = distance => {
+        const degrees = distance / EARTH_RADIUS_M / rad
+        const y = lat + degrees * Math.cos(az * rad)
+        return { lat: y, lon: lon + degrees * Math.sin(az * rad) / Math.cos((lat + y) * rad / 2) }
+      }
+      const ray = projectDtmRay(location)
+      for (let d = 120; d < 120000; d += 785) {
+        const p = location(d)
+        const direct = dtmPixel(p.lat, p.lon)
+        const fast = ray(d)
+        assert.ok(20 * Math.hypot(fast.x - direct.x, fast.y - direct.y) < 0.01)
+      }
+    }
+  }
+})
 
 test('every advertised DTM tile decompresses with its east and south borders', () => {
   const files = new Set(readdirSync(base))
