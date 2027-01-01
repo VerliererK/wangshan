@@ -179,6 +179,36 @@ export function computePeakCandidates(
     })
   }
 
+  // Steep near-field rock spires (e.g. 大霸尖山, 小霸尖山) are rounded down by 30m DEM grids;
+  // occlude distant peaks sitting directly behind a close visible tower's solid rock profile.
+  if (horizon) {
+    const foregroundTowers = result.filter((c) => {
+      if (c.occluded || c.distanceM >= 2500) return false
+      const demAngle = sampleHorizonBand(horizon.maxAngles, horizon.stepDeg, c.bearingDeg)
+      return c.elevAngleDeg > demAngle + 0.6
+    })
+
+    if (foregroundTowers.length > 0) {
+      for (const tower of foregroundTowers) {
+        const topHalfDeg = Math.min(4.5, Math.atan(42 / tower.distanceM) * RAD2DEG)
+        const maxHalfDeg = topHalfDeg + 4.0
+        for (const c of result) {
+          if (c.occluded || c.distanceM <= tower.distanceM * 1.4) continue
+          const dAz = Math.abs(angleDiffDeg(c.bearingDeg, tower.bearingDeg))
+          if (dAz > maxHalfDeg) continue
+          const cliffAngle =
+            dAz <= topHalfDeg
+              ? tower.elevAngleDeg - 0.4
+              : tower.elevAngleDeg - 0.4 - (dAz - topHalfDeg) * 1.15
+          if (c.elevAngleDeg < cliffAngle) {
+            c.occluded = true
+            c.score -= 2600
+          }
+        }
+      }
+    }
+  }
+
   // Sort once descending by importance so per-frame greedy collision avoidance is O(visible)
   result.sort((a, b) => b.score - a.score)
   return result
