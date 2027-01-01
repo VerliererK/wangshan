@@ -139,7 +139,7 @@ function roundRectPath(
   ctx.closePath()
 }
 
-/** Project world (bearing, elevAngle) onto 2D canvas coordinates */
+/** Project world (bearing, elevAngle) onto 2D canvas coordinates using exact 3D rectilinear pinhole optics */
 export function projectToScreen(
   bearingDeg: number,
   elevDeg: number,
@@ -148,18 +148,35 @@ export function projectToScreen(
   height: number,
 ): { x: number; y: number; inFront: boolean } {
   const dAz = angleDiffDeg(bearingDeg, proj.headingDeg)
-  const dEl = elevDeg - proj.pitchDeg
-
   if (Math.abs(dAz) > 85) {
     return { x: -9999, y: -9999, inFront: false }
   }
 
-  const f = (width * 0.5) / Math.tan((proj.hfovDeg * 0.5) * DEG2RAD)
-  const rx = Math.tan(dAz * DEG2RAD) * f
-  const ry = -Math.tan(dEl * DEG2RAD) * f
+  const dAzRad = dAz * DEG2RAD
+  const elRad = elevDeg * DEG2RAD
+  const pitchRad = proj.pitchDeg * DEG2RAD
 
-  // Apply gentle horizon roll compensation if non-zero
-  if (Math.abs(proj.rollDeg) > 0.25) {
+  const cosEl = Math.cos(elRad)
+  const wx = cosEl * Math.sin(dAzRad)
+  const wy = Math.sin(elRad)
+  const wz = cosEl * Math.cos(dAzRad)
+
+  const cosP = Math.cos(pitchRad)
+  const sinP = Math.sin(pitchRad)
+  const cx = wx
+  const cy = wy * cosP - wz * sinP
+  const cz = wy * sinP + wz * cosP
+
+  if (cz <= 0.05) {
+    return { x: -9999, y: -9999, inFront: false }
+  }
+
+  const f = (width * 0.5) / Math.tan((proj.hfovDeg * 0.5) * DEG2RAD)
+  const rx = (cx / cz) * f
+  const ry = -(cy / cz) * f
+
+  // Apply horizon roll compensation if non-zero
+  if (Math.abs(proj.rollDeg) > 0.05) {
     const r = -proj.rollDeg * DEG2RAD
     const cosR = Math.cos(r)
     const sinR = Math.sin(r)
@@ -373,7 +390,7 @@ function drawRidgelines(
   const sampled: Float32Array[] = Array.from({ length: bandCount }, () => new Float32Array(samples + 1))
 
   for (let i = 0; i <= samples; i++) {
-    const px = (i / samples) * width
+    const px = (-0.1 + (i / samples) * 1.2) * width
     const azOffset = Math.atan((px - width * 0.5) / f) / DEG2RAD
     const az = normalizeDeg(proj.headingDeg + azOffset)
     azList[i] = az
