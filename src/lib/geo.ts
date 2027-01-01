@@ -92,8 +92,9 @@ export function sampleHorizonBand(band: Float32Array, stepDeg: number, bearingDe
 }
 
 /**
- * Evaluate whether a peak is occluded by a closer terrain ridge based on the 4-band horizon profile.
- * Uses conservative tolerance (0.28° + ~15m DSM bias) so valid summits on ridgelines stay visible.
+ * Evaluate whether a peak is occluded by a closer terrain ridge using monotonic cumulative
+ * occlusion shells strictly in front of the peak (by >=20% and >=160m so a summit's own
+ * front shoulder or the observer's immediate summit apron never falsely self-occludes).
  */
 export function isPeakOccluded(
   horizon: HorizonData | null,
@@ -101,28 +102,29 @@ export function isPeakOccluded(
   elevDeg: number,
   distM: number,
 ): boolean {
-  if (!horizon || distM < 150) return false
+  if (!horizon || distM < 180) return false
   const distKm = distM / 1000
-  const bandLimitsKm = [3.5, 14, 45, 120]
+  const maxCheckKm = Math.min(distKm * 0.8, distKm - 0.16)
 
-  // Check only bands strictly closer than the peak itself
-  let blockingAngle = -90
-  for (let i = 0; i < bandLimitsKm.length; i++) {
-    if (bandLimitsKm[i] < distKm * 0.94) {
-      const a = sampleHorizonBand(horizon.bandAngles[i], horizon.stepDeg, bearingDeg)
-      if (a > blockingAngle) blockingAngle = a
+  const shells = horizon.occlusionShells
+  const radii = horizon.occlusionShellRadiiKm
+  if (!shells || !radii || shells.length === 0) return false
+
+  let shellIdx = -1
+  for (let i = 0; i < radii.length; i++) {
+    if (radii[i] <= maxCheckKm) {
+      shellIdx = i
+    } else {
+      break
     }
   }
+  if (shellIdx < 0) return false
 
-  // Also compare against overall horizon if peak is strictly beyond the blocking ridge
-  const overallAngle = sampleHorizonBand(horizon.maxAngles, horizon.stepDeg, bearingDeg)
-  const ridgeDistKm = sampleHorizonBand(horizon.horizonDistKm, horizon.stepDeg, bearingDeg)
-  if (ridgeDistKm > 0.08 && ridgeDistKm < distKm * 0.88 && overallAngle > blockingAngle) {
-    blockingAngle = overallAngle
-  }
+  const blockingAngle = sampleHorizonBand(shells[shellIdx], horizon.stepDeg, bearingDeg)
+  if (blockingAngle <= -44) return false
 
-  // 15m canopy/DEM error tolerance + 0.28 deg angular floor
-  const toleranceDeg = Math.max(0.28, (Math.atan2(18, distM) * RAD2DEG))
+  // Conservative ~16m DEM/canopy vertical tolerance + 0.26° angular floor
+  const toleranceDeg = Math.max(0.26, Math.atan2(16, distM) * RAD2DEG)
   return elevDeg + toleranceDeg < blockingAngle
 }
 

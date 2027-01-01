@@ -8,14 +8,24 @@ export interface DemBandSpec {
 }
 
 /**
- * 4-tier progressive distance bands balancing skyline sharpness vs low bandwidth & battery:
- * ~40-50 Terrarium tiles total (~4-6 MB), cached by both Worker LRU and PWA Service Worker.
+ * 6-tier progressive distance bands balancing razor-sharp close summits (z=13, ~17.5m/px)
+ * with low bandwidth & battery (~45-55 Terrarium tiles total, cached by Worker LRU & SW).
  */
 export const DEM_BANDS: DemBandSpec[] = [
-  { zoom: 12, minDistM: 120, maxDistM: 3500, stepM: 35 },
-  { zoom: 11, minDistM: 3500, maxDistM: 14000, stepM: 200 },
-  { zoom: 10, minDistM: 14000, maxDistM: 45000, stepM: 500 },
+  { zoom: 13, minDistM: 120, maxDistM: 1500, stepM: 22 },
+  { zoom: 12, minDistM: 1500, maxDistM: 3800, stepM: 50 },
+  { zoom: 11, minDistM: 3800, maxDistM: 9000, stepM: 140 },
+  { zoom: 11, minDistM: 9000, maxDistM: 18000, stepM: 240 },
+  { zoom: 10, minDistM: 18000, maxDistM: 45000, stepM: 500 },
   { zoom: 9, minDistM: 45000, maxDistM: 120000, stepM: 1100 },
+]
+
+/**
+ * 12 logarithmic distance shells (km) for monotonic cumulative line-of-sight occlusion.
+ * Eliminates intra-band blind spots and discontinuous horizonDistKm interpolation bugs.
+ */
+export const OCCLUSION_SHELL_KM: number[] = [
+  0.22, 0.4, 0.7, 1.2, 2.0, 3.2, 5.5, 9.0, 15, 25, 45, 85,
 ]
 
 export function terrariumTileUrl(z: number, x: number, y: number): string {

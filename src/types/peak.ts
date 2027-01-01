@@ -64,8 +64,12 @@ export interface HorizonData {
   eyeEle: number
   stepDeg: number
   bins: number
-  /** Maximum horizon elevation angle (deg) per distance band: [3km, 12km, 40km, 120km] */
+  /** Maximum horizon elevation angle (deg) per visual depth band (nearest -> farthest) */
   bandAngles: Float32Array[]
+  /** Cumulative max horizon angle (deg) up to each radius in occlusionShellRadiiKm */
+  occlusionShells: Float32Array[]
+  /** Upper distance limits (km) matching occlusionShells */
+  occlusionShellRadiiKm: number[]
   /** Distance (km) of the ridge forming the overall horizon at each bin */
   horizonDistKm: Float32Array
   /** Overall maximum horizon angle across all bands */

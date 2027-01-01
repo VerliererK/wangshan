@@ -45,6 +45,8 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
             stepDeg: msg.stepDeg,
             bins: msg.bins,
             bandAngles: msg.bandAngles,
+            occlusionShells: msg.occlusionShells,
+            occlusionShellRadiiKm: msg.occlusionShellRadiiKm,
             horizonDistKm: msg.horizonDistKm,
             maxAngles: msg.maxAngles,
           },

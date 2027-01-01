@@ -1,5 +1,6 @@
 import {
   DEM_BANDS,
+  OCCLUSION_SHELL_KM,
   decodeTerrarium,
   latLonToTileFloat,
   terrariumTileUrl,
@@ -11,7 +12,7 @@ import { decodePngRgb } from '../lib/png'
 const DEG2RAD = Math.PI / 180
 const RAD2DEG = 180 / Math.PI
 const TILE_SIZE = 256
-const MAX_CACHED_TILES = 180
+const MAX_CACHED_TILES = 220
 
 interface WorkerRequest {
   requestId: number
@@ -30,6 +31,8 @@ interface WorkerResponse {
   stepDeg: number
   bins: number
   bandAngles: Float32Array[]
+  occlusionShells: Float32Array[]
+  occlusionShellRadiiKm: number[]
   horizonDistKm: Float32Array
   maxAngles: Float32Array
   tilesLoaded: number
@@ -83,14 +86,13 @@ async function decodeViaCanvas(buffer: ArrayBuffer): Promise<Float32Array | null
 }
 
 /**
- * Removes isolated DSM artifacts (skyscrapers, smokestacks, bridges, SRTM radar spikes)
- * while preserving genuine continuous mountain ridges and peaks.
+ * Removes truly isolated 1-pixel DSM anomalies (radar glitches, lone skyscrapers)
+ * while preserving genuine sharp mountain spires, rock towers, and knife-edge ridges.
  */
 function despikeTile(elev: Float32Array, z: number): Float32Array {
   const out = new Float32Array(elev)
   const neighbors = new Float32Array(8)
-  const ridgeThreshold = z >= 12 ? 42 : z === 11 ? 68 : 120
-  const clusterThreshold = z >= 12 ? 60 : z === 11 ? 95 : 175
+  const spikeThreshold = z >= 13 ? 95 : z === 12 ? 120 : z === 11 ? 155 : 210
 
   for (let y = 1; y < TILE_SIZE - 1; y++) {
     const row = y * TILE_SIZE
@@ -113,10 +115,8 @@ function despikeTile(elev: Float32Array, z: number): Float32Array {
 
       if (!Number.isFinite(v) || v < -80 || v > 5000) {
         out[idx] = upperMedian
-      } else if (v > secondHighest + ridgeThreshold) {
-        out[idx] = secondHighest + ridgeThreshold * 0.25
-      } else if (z >= 11 && v > upperMedian + clusterThreshold) {
-        out[idx] = upperMedian + clusterThreshold * 0.35
+      } else if (v > secondHighest + spikeThreshold) {
+        out[idx] = secondHighest + spikeThreshold * 0.25
       }
     }
   }
@@ -250,10 +250,17 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const stepDeg = 0.5
   const bins = Math.round(360 / stepDeg) // 720 bins
 
-  // Gather all needed tiles across the 4 bands
+  // Gather unique tiles across all 6 bands (bands 2 & 3 share z=11)
+  const seenTiles = new Set<string>()
   const allTiles: Array<{ z: number; x: number; y: number }> = []
   for (const band of DEM_BANDS) {
-    allTiles.push(...tilesForRadius(lat, lon, band.maxDistM, band.zoom))
+    for (const t of tilesForRadius(lat, lon, band.maxDistM, band.zoom)) {
+      const key = `${t.z}/${t.x}/${t.y}`
+      if (!seenTiles.has(key)) {
+        seenTiles.add(key)
+        allTiles.push(t)
+      }
+    }
   }
 
   const tilesLoaded = await fetchTilesConcurrent(allTiles, abort.signal, 6)
@@ -261,15 +268,21 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   // Use DEM ground elevation (+2.5m eye height) in the same MSL datum for live GPS,
   // avoiding Taiwan's ~+22m WGS84 ellipsoidal geoid offset from browser coords.altitude.
-  const groundEle = sampleElevation(lat, lon, 12) ?? sampleElevation(lat, lon, 11)
+  // For curated viewpoints, add +1.8m standing human camera height above summit ground.
+  const groundEle =
+    sampleElevation(lat, lon, 13) ??
+    sampleElevation(lat, lon, 12) ??
+    sampleElevation(lat, lon, 11)
   const eyeEle =
     groundEle !== null
       ? isLiveGps
         ? groundEle + 2.5
-        : Math.max(requestedEyeEle, groundEle + 2.0)
-      : requestedEyeEle
+        : Math.max(requestedEyeEle, groundEle) + 1.8
+      : requestedEyeEle + 1.6
 
   const bandAngles = DEM_BANDS.map(() => new Float32Array(bins).fill(-45))
+  const occlusionShells = OCCLUSION_SHELL_KM.map(() => new Float32Array(bins).fill(-45))
+  const shellLimitsM = OCCLUSION_SHELL_KM.map((km) => km * 1000)
   const maxAngles = new Float32Array(bins).fill(-45)
   const horizonDistKm = new Float32Array(bins).fill(0)
 
@@ -283,6 +296,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       stepDeg,
       bins,
       bandAngles,
+      occlusionShells,
+      occlusionShellRadiiKm: OCCLUSION_SHELL_KM,
       horizonDistKm,
       maxAngles,
       tilesLoaded: 0,
@@ -301,12 +316,18 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     let overallMax = -45
     let bestDistKm = 0
+    let shellIdx = 0
 
     for (let bandIdx = 0; bandIdx < DEM_BANDS.length; bandIdx++) {
       const band = DEM_BANDS[bandIdx]
       let bandMax = -45
 
       for (let d = band.minDistM; d <= band.maxDistM; d += band.stepM) {
+        while (shellIdx < shellLimitsM.length && d > shellLimitsM[shellIdx]) {
+          occlusionShells[shellIdx][b] = overallMax
+          shellIdx++
+        }
+
         const sLat = lat + d * cosAz * degPerMeterLat
         const sLon = lon + d * sinAz * degPerMeterLon
         const h = sampleElevation(sLat, sLon, band.zoom)
@@ -325,20 +346,24 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       bandAngles[bandIdx][b] = bandMax
     }
 
+    while (shellIdx < shellLimitsM.length) {
+      occlusionShells[shellIdx][b] = overallMax
+      shellIdx++
+    }
+
     maxAngles[b] = overallMax
     horizonDistKm[b] = bestDistKm
   }
 
-  // Guard against residual narrow urban/DSM needle spikes on near & mid bands
-  despikeHorizonBand(bandAngles[0], 1.8)
-  despikeHorizonBand(bandAngles[1], 2.5)
+  // Only guard against extreme isolated needle glitches (>6° jump in <=1.5° width)
+  despikeHorizonBand(bandAngles[0], 6.0)
+  despikeHorizonBand(bandAngles[1], 5.5)
   for (let b = 0; b < bins; b++) {
-    maxAngles[b] = Math.max(
-      bandAngles[0][b],
-      bandAngles[1][b],
-      bandAngles[2][b],
-      bandAngles[3][b],
-    )
+    let m = -45
+    for (let i = 0; i < bandAngles.length; i++) {
+      if (bandAngles[i][b] > m) m = bandAngles[i][b]
+    }
+    maxAngles[b] = m
   }
 
   if (abort.signal.aborted) return
@@ -352,6 +377,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     stepDeg,
     bins,
     bandAngles,
+    occlusionShells,
+    occlusionShellRadiiKm: OCCLUSION_SHELL_KM,
     horizonDistKm,
     maxAngles,
     tilesLoaded,
@@ -361,6 +388,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     horizonDistKm.buffer,
     maxAngles.buffer,
     ...bandAngles.map((a) => a.buffer),
+    ...occlusionShells.map((s) => s.buffer),
   ]
   ;(self as unknown as { postMessage: (msg: WorkerResponse, transfer: Transferable[]) => void }).postMessage(
     response,
