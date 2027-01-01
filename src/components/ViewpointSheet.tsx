@@ -23,6 +23,7 @@ const EXTRA_SPOTS: Viewpoint[] = [
   { id: 'spot-tianchi', name: '天池山莊', region: '南投・能高越嶺', lat: 24.04682, lon: 121.27971, ele: 2860 },
   { id: 'spot-jiaming', name: '嘉明湖避難山屋', region: '臺東・向陽山腰', lat: 23.28562, lon: 121.00638, ele: 3350 },
   { id: 'spot-yushan-n', name: '玉山北峰氣象站', region: '南投・玉山群峰展望', lat: 23.48757, lon: 120.95950, ele: 3858, defaultHeading: 182, defaultPitch: -5 },
+  { id: 'spot-zhongbaping', name: '中霸坪', region: '苗栗・大小霸經典展望點', lat: 24.46301, lon: 121.25756, ele: 3385, defaultHeading: 195, defaultPitch: -1 },
 ]
 
 function parseLatLonInput(raw: string): { lat: number; lon: number } | null {
