@@ -89,6 +89,10 @@ export function resolveExportDimensions(
   }
 }
 
+export function exportScale(width: number, height: number) {
+  return Math.max(1.35, Math.min(2.9, Math.min(width, height) / 420))
+}
+
 export interface ExportRenderParams {
   aspect: AspectRatioKey
   photoCanvas: HTMLCanvasElement | null
@@ -117,7 +121,7 @@ export async function exportCleanPeakImage(
   if (!ctx) throw new Error('Canvas 2D context unavailable')
 
   const hfovDeg = computeCroppedHfov(params.photoHfovDeg, srcW, srcH, width, height)
-  const uiScale = Math.max(1.35, Math.min(2.9, Math.min(width, height) / 420))
+  const uiScale = exportScale(width, height)
 
   renderPeakScene({
     ctx,

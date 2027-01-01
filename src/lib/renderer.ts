@@ -1,3 +1,4 @@
+import { labelContrast, photoLuminance } from './photoContrast.ts'
 import {
   angleDiffDeg,
   cardinalEn,
@@ -746,16 +747,21 @@ function drawEditorialLabels(
   options: DisplayOptions,
   scale: number,
   hudRects: Rect[],
+  photo: RenderSceneParams['photoSource'],
 ): PlacedLabel[] {
+  const luminance = photo ? photoLuminance(photo) : null
   const placed: PlacedLabel[] = []
   const occupied: Rect[] = []
   const stems: Rect[] = []
 
-  const nameSize = Math.round(14 * scale)
-  const metaSize = Math.round(10 * scale)
-  const topSafe = Math.round(28 * scale)
-  const bottomSafe = height - Math.round((options.showCaptionBar ? 74 : 28) * scale)
-  const tiers = [24, 56, 94, 136, 178].map((t) => Math.round(t * scale))
+  // Keep poster layout proportional across the phone preview and PNG.
+  // Integer rounding at phone resolution can move a label across the skyline.
+  if (photo) scale = Math.max(Math.min(width, height) / 335, Math.max(width, height) / 670)
+  const nameSize = 14 * scale
+  const metaSize = 10 * scale
+  const topSafe = 28 * scale
+  const bottomSafe = height - (options.showCaptionBar ? 74 : 28) * scale
+  const tiers = [24, 56, 94, 136, 178].map(t => t * scale)
   const above = tiers.map(t => -t)
   const bothSides = [...above, ...tiers]
 
@@ -840,19 +846,23 @@ function drawEditorialLabels(
       hitH: chosenRect.h,
     })
 
+    const { dark, outline } = labelContrast(luminance, width, height, chosenRect)
+    const ink = dark ? '#080e13' : '#fff'
+    const halo = dark ? 'rgba(255,255,255,0.9)' : 'rgba(0,0,0,0.85)'
+    const gold = dark ? '#845510' : '#ffdb88'
     ctx.save()
-    ctx.globalAlpha = occluded ? 0.48 : 0.96
+    ctx.globalAlpha = occluded ? 0.55 : 1
 
     // Gradient hairline from the summit towards the selected label.
     const direction = chosenTopY > y ? 1 : -1
     const lineGrad = ctx.createLinearGradient(x, y + direction * 5 * scale, x, chosenTopY)
-    lineGrad.addColorStop(0, 'rgba(244, 246, 247, 0.25)')
-    lineGrad.addColorStop(1, 'rgba(244, 246, 247, 0.88)')
+    lineGrad.addColorStop(0, dark ? 'rgba(8,14,19,0.55)' : 'rgba(255,255,255,0.55)')
+    lineGrad.addColorStop(1, ink)
 
     ctx.beginPath()
     ctx.moveTo(x, y + direction * 5 * scale)
     ctx.lineTo(x, chosenTopY)
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.32)'
+    ctx.strokeStyle = dark ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.42)'
     ctx.lineWidth = 2.0 * scale
     ctx.stroke()
 
@@ -871,38 +881,45 @@ function drawEditorialLabels(
     ctx.lineTo(x, y + d)
     ctx.lineTo(x - d, y)
     ctx.closePath()
-    ctx.fillStyle = peak.t === 'b' ? '#e6c072' : '#f4f6f7'
+    ctx.lineWidth = 1.6 * scale
+    ctx.strokeStyle = halo
+    ctx.stroke()
+    ctx.fillStyle = peak.t === 'b' ? gold : ink
     ctx.fill()
 
     // Typography with refined shadow (no heavy opaque box!)
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.62)'
-    ctx.shadowBlur = 7 * scale
-    ctx.shadowOffsetY = 1.5 * scale
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = 2.4 * scale
+    ctx.strokeStyle = halo
+    ctx.shadowColor = halo
+    ctx.shadowBlur = 3 * scale
 
     const textBottom = chosenRect.y + chosenRect.h
     const nameY = textBottom - (metaText ? metaSize + 4 * scale : 2 * scale)
     ctx.font = `600 ${nameSize}px "Noto Serif TC", Georgia, serif`
-    ctx.fillStyle = '#f8fafb'
+    ctx.fillStyle = ink
     ctx.textAlign = 'center'
     ctx.textBaseline = 'bottom'
+    if (outline) ctx.strokeText(displayName, textX, nameY)
     ctx.fillText(displayName, textX, nameY)
 
     // Tiny gold diamond beside Baiyue peaks
     if (peak.t === 'b') {
       const tw = ctx.measureText(displayName).width
-      const gx = x - tw * 0.5 - 7 * scale
+      const gx = textX - tw * 0.5 - 7 * scale
       const gy = nameY - nameSize * 0.45
       ctx.beginPath()
       ctx.arc(gx, gy, 2.3 * scale, 0, Math.PI * 2)
-      ctx.fillStyle = '#e6c072'
+      ctx.fillStyle = gold
       ctx.fill()
     }
 
     if (metaText) {
       ctx.font = `500 ${metaSize}px "JetBrains Mono", monospace`
-      ctx.fillStyle = 'rgba(235, 242, 246, 0.84)'
+      ctx.fillStyle = ink
       ctx.textAlign = 'center'
       ctx.textBaseline = 'bottom'
+      if (outline) ctx.strokeText(metaText, textX, textBottom)
       ctx.fillText(metaText, textX, textBottom)
     }
 
@@ -1124,7 +1141,7 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
   const placed =
     options.style === 'capsule'
       ? drawCapsuleLabels(ctx, width, height, visible, options, scale, hudRects)
-      : drawEditorialLabels(ctx, width, height, visible, options, scale, hudRects)
+      : drawEditorialLabels(ctx, width, height, visible, options, scale, hudRects, photoSource)
 
   if (options.showCaptionBar) {
     drawEditorialCaptionBar(

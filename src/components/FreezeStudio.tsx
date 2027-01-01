@@ -20,6 +20,7 @@ import {
   ASPECT_PRESETS,
   computeCroppedHfov,
   exportCleanPeakImage,
+  exportScale,
   resolveExportDimensions,
 } from '../lib/exporter'
 import { normalizeDeg } from '../lib/geo'
@@ -227,13 +228,21 @@ export function FreezeStudio({
 
     const ctx = canvas.getContext('2d')
     if (!ctx) return
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-
-    const hfovDeg = computeCroppedHfov(currentPhotoHfov, srcW, srcH, frameSize.w, frameSize.h)
-    placedRef.current = renderPeakScene({
+    // Lay out poster text at export resolution so the same labels sample
+    // the same background even if opening a sheet shrinks the preview.
+    const poster = photoCanvas && renderOptions.style === 'editorial'
+    const { width, height } = poster
+      ? resolveExportDimensions(aspect, srcW, srcH)
+      : { width: frameSize.w, height: frameSize.h }
+    const sx = frameSize.w / width
+    const sy = frameSize.h / height
+    ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0)
+    const hfovDeg = computeCroppedHfov(currentPhotoHfov, srcW, srcH, width, height)
+    const placed = renderPeakScene({
       ctx,
-      width: frameSize.w,
-      height: frameSize.h,
+      width,
+      height,
+      uiScale: poster ? exportScale(width, height) : undefined,
       projection: {
         headingDeg: currentHeading,
         pitchDeg: currentPitch,
@@ -248,7 +257,12 @@ export function FreezeStudio({
       viewpoint: captionSpot,
       dateLabel: photoDateLabel,
     })
+    placedRef.current = poster ? placed.map(p => ({
+      ...p, anchorX: p.anchorX * sx, anchorY: p.anchorY * sy,
+      hitX: p.hitX * sx, hitY: p.hitY * sy, hitW: p.hitW * sx, hitH: p.hitH * sy,
+    })) : placed
   }, [
+    aspect,
     frameSize,
     currentHeading,
     currentPitch,
