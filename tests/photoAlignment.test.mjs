@@ -90,6 +90,19 @@ test('worker sends only verified camera parameters or null for manual calibratio
   img.data.fill(190)
   run()
   assert.equal(messages[1], null)
+  // Bright snow beneath a darker blue sky has reversed edge polarity.
+  const snowy = photo(h, camera)
+  for (let i = 0; i < snowy.data.length; i += 4) {
+    snowy.data.set(snowy.data[i] === 171 ? [52, 96, 163] : [232, 239, 244], i)
+  }
+  assert.equal(extractSkyline(snowy), null)
+  assert.equal(extractSkyline(photo(h, camera), 'snow'), null)
+  img.data.set(snowy.data)
+  run()
+  assert.ok(messages[2]?.projection)
+  for (const [key, value] of Object.entries(camera)) {
+    assert.ok(Math.abs(angleDiffDeg(messages[2].projection[key], value)) < 0.25, key)
+  }
 })
 
 test('short foreground obstructions and compass noise do not pull the fit off the ridge', () => {

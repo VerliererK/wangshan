@@ -15,11 +15,14 @@ export interface Skyline {
  * Find a continuous sky/land boundary, even across short gaps in a cliff
  * or cloud. Operates only on a downscaled photo, never on elevation tiles.
  */
-export function extractSkyline({ width, height, data }: PhotoPixels): Skyline | null {
+export function extractSkyline(
+  { width, height, data }: PhotoPixels, mode: 'standard' | 'snow' = 'standard',
+): Skyline | null {
   if (width < 48 || height < 48 || data.length !== 4 * width * height) return null
   const y = new Float32Array(width)
   const quality = new Float32Array(width)
   const edge = new Float32Array(width * height)
+  const snowEdges = mode === 'snow' ? new Uint8Array(edge.length) : null
   const back = new Int16Array(width * height)
   const border = 6
   const end = height - border
@@ -46,7 +49,17 @@ export function extractSkyline({ width, height, data }: PhotoPixels): Skyline | 
       const strength = Math.min(1, (contrast + Math.max(0, sharp)) / 95)
       const ground = i + 4 * row
       const shade = Math.min(1, (265 - (data[ground] + data[ground + 1]) / 2) / 86)
-      const score = strength * skyWeight * shade * (dr + dg > 0 ? 1 : 0.15)
+      let score = strength * skyWeight * shade * (dr + dg > 0 ? 1 : 0.15)
+      // A sunlit snow crest can be brighter than a clear blue sky. Look
+      // for an abrupt loss of blue saturation as well as reverse contrast.
+      if (snowEdges && blue > 35 && dr + dg < -30) {
+        const blueDrop = blue - (data[ground + 2] - data[ground])
+        if (blueDrop > 22) {
+          const snow = Math.min(1, (contrast + Math.max(0, -sharp)) / 125)
+          score = Math.max(score, snow * skyWeight * Math.min(1, blueDrop / 50))
+          snowEdges[x * height + j] = 1
+        }
+      }
       edge[x * height + j] = score
       // Accumulated high-frequency texture above the edge suggests that
       // this candidate is already inside the mountain or foreground.
@@ -86,13 +99,17 @@ export function extractSkyline({ width, height, data }: PhotoPixels): Skyline | 
   let at = border
   for (let j = border; j < end; j++) if (prev[j] > prev[at]) at = j
   let support = 0
+  let snowSupport = 0
   for (let x = width - 1; x >= 0; x--) {
     y[x] = at
     quality[x] = edge[x * height + at]
-    if (quality[x] > 0.15) support++
+    if (quality[x] > 0.15) {
+      support++
+      if (snowEdges?.[x * height + at]) snowSupport++
+    }
     at = back[x * height + at]
   }
-  if (support < width * 0.25) return null
+  if (support < width * 0.25 || (snowEdges && snowSupport < width * 0.25)) return null
   // Reduce one-pixel stair steps from the browser's image resampler before
   // comparing curvature. This five-tap binomial filter has a 1 px deviation.
   const smooth = y.map((value, i) => {

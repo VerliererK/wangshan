@@ -55,11 +55,23 @@ function readAscii(view: DataView, offset: number, count: number): string {
   return out.trim()
 }
 
-function readGpsDms(view: DataView, offset: number, little: boolean): number | null {
+function readGpsDms(
+  view: DataView, entry: { valueOffset: number; type: number; count: number }, little: boolean,
+): number | null {
+  const { valueOffset: offset, type, count } = entry
+  // Some phones write nonnegative GPS values as SRATIONAL instead of RATIONAL.
+  if ((type !== 5 && type !== 10) || count !== 3 || offset + 24 > view.byteLength) return null
+  if (type === 10) {
+    for (let i = 0; i < 24; i += 4) if (view.getInt32(offset + i, little) < 0) return null
+  }
   const deg = readRational(view, offset, little)
   const min = readRational(view, offset + 8, little)
-  const sec = readRational(view, offset + 16, little)
-  if (deg === null || min === null || sec === null) return null
+  if (deg === null || min === null || min >= 60) return null
+  // Some cameras store fractional minutes and pad the unused seconds
+  // component with 0/0. A nonzero numerator with no denominator is invalid.
+  const sec = readRational(view, offset + 16, little) ??
+    (readUint32(view, offset + 16, little) === 0 ? 0 : null)
+  if (sec === null || sec >= 60) return null
   return deg + min / 60 + sec / 3600
 }
 
@@ -230,9 +242,9 @@ export function parsePhotoExif(buffer: ArrayBuffer): PhotoExifData | null {
     const lonEntry = gpsIfd.get(0x0004)
     const lonRefEntry = gpsIfd.get(0x0003)
 
-    if (latEntry && lonEntry && latEntry.count >= 3 && lonEntry.count >= 3) {
-      const rawLat = readGpsDms(view, latEntry.valueOffset, little)
-      const rawLon = readGpsDms(view, lonEntry.valueOffset, little)
+    if (latEntry && lonEntry) {
+      const rawLat = readGpsDms(view, latEntry, little)
+      const rawLon = readGpsDms(view, lonEntry, little)
       if (rawLat !== null && rawLon !== null) {
         const latRef = latRefEntry
           ? readAscii(view, latRefEntry.valueOffset, latRefEntry.count).toUpperCase()
