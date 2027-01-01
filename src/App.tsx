@@ -234,6 +234,7 @@ export default function App() {
           showCaptionBar: false,
         },
         paintBackdrop: !cameraActiveRef.current,
+        avoidLiveHud: true,
       })
 
       // Throttled compass readout sync (~5 Hz) to avoid React churn

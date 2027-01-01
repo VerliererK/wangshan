@@ -42,6 +42,8 @@ export interface RenderSceneParams {
   viewpoint?: Viewpoint
   /** Scale factor for typography/strokes (defaults to height-adaptive scaling) */
   uiScale?: number
+  /** When true (live viewfinder only), avoid floating top/bottom HUD pills */
+  avoidLiveHud?: boolean
 }
 
 interface Rect {
@@ -51,6 +53,24 @@ interface Rect {
   h: number
 }
 
+/** Axis-aligned rectangle in the +45° rotated basis (u = (x-y)*√2/2, v = (x+y)*√2/2) */
+interface RotatedBox {
+  uMin: number
+  uMax: number
+  vMin: number
+  vMax: number
+  /** Screen-space AABB for fast coarse culling & hit testing */
+  aabb: Rect
+}
+
+interface StemSeg {
+  x: number
+  yTop: number
+  yBot: number
+}
+
+const COS45 = Math.SQRT1_2
+
 function rectsOverlap(a: Rect, b: Rect, pad = 4): boolean {
   return !(
     a.x + a.w + pad < b.x ||
@@ -58,6 +78,44 @@ function rectsOverlap(a: Rect, b: Rect, pad = 4): boolean {
     a.y + a.h + pad < b.y ||
     b.y + b.h + pad < a.y
   )
+}
+
+function rotatedOverlap(a: RotatedBox, b: RotatedBox, pad = 5): boolean {
+  return !(
+    a.uMax + pad < b.uMin ||
+    b.uMax + pad < a.uMin ||
+    a.vMax + pad < b.vMin ||
+    b.vMax + pad < a.vMin
+  )
+}
+
+/** Exact test for whether a vertical stem segment intersects a -45° rotated capsule */
+function stemHitsRotated(stem: StemSeg, box: RotatedBox, pad = 4): boolean {
+  const tLo = Math.max(
+    stem.yTop,
+    stem.x - (box.uMax + pad) / COS45,
+    (box.vMin - pad) / COS45 - stem.x,
+  )
+  const tHi = Math.min(
+    stem.yBot,
+    stem.x - (box.uMin - pad) / COS45,
+    (box.vMax + pad) / COS45 - stem.x,
+  )
+  return tLo <= tHi
+}
+
+/** Exact Separating Axis Theorem test between a screen-aligned UI rect and a -45° rotated capsule */
+function rectHitsRotated(r: Rect, box: RotatedBox, pad = 4): boolean {
+  if (!rectsOverlap(r, box.aabb, pad)) return false
+  const x0 = r.x - pad
+  const x1 = r.x + r.w + pad
+  const y0 = r.y - pad
+  const y1 = r.y + r.h + pad
+  const rUMin = (x0 - y1) * COS45
+  const rUMax = (x1 - y0) * COS45
+  const rVMin = (x0 + y0) * COS45
+  const rVMax = (x1 + y1) * COS45
+  return !(rUMax < box.uMin || box.uMax < rUMin || rVMax < box.vMin || box.vMax < rVMin)
 }
 
 /** Draw rounded rectangle path */
@@ -185,12 +243,14 @@ function drawAlpineBackdrop(
 
   // If real DEM horizon is available, paint filled layered alpine ranges back-to-front
   if (horizon) {
-    // Indexed by band: 0 = nearest (3.5km, darkest), 3 = farthest (120km, lightest atmospheric mist)
+    // Indexed by band: 0 = nearest (1.5km, darkest), 5 = farthest (120km, lightest atmospheric mist)
     const fills = [
-      'rgba(14, 24, 32, 0.96)', // band 0: 3.5km foreground
-      'rgba(22, 37, 49, 0.92)', // band 1: 14km mid-near
-      'rgba(34, 54, 69, 0.86)', // band 2: 45km mid-far
-      'rgba(52, 77, 96, 0.78)', // band 3: 120km far alpine mist
+      'rgba(11, 20, 27, 0.97)', // band 0: 1.5km ultra-near foreground
+      'rgba(17, 29, 39, 0.94)', // band 1: 3.8km near
+      'rgba(24, 41, 54, 0.90)', // band 2: 9km near-mid
+      'rgba(33, 53, 69, 0.85)', // band 3: 18km mid
+      'rgba(44, 68, 86, 0.80)', // band 4: 45km mid-far
+      'rgba(58, 85, 106, 0.74)', // band 5: 120km far alpine mist
     ]
     const samples = Math.max(90, Math.min(240, Math.round(width / 4)))
     for (let b = horizon.bandAngles.length - 1; b >= 0; b--) {
@@ -217,7 +277,7 @@ function drawAlpineBackdrop(
       if (started) {
         ctx.lineTo(width + 2, height + 2)
         ctx.closePath()
-        ctx.fillStyle = fills[b]
+        ctx.fillStyle = fills[Math.min(b, fills.length - 1)]
         ctx.fill()
       }
     }
@@ -287,19 +347,23 @@ function drawRidgelines(
   const samples = Math.max(96, Math.min(260, Math.round(width / 3.5)))
   const bandCount = horizon.bandAngles.length
 
-  // Indexed by band: 0 = nearest (crispest), 3 = farthest (softest atmospheric line)
+  // Indexed by band: 0 = nearest (crispest), 5 = farthest (softest atmospheric line)
   const capsuleStrokes = [
-    { color: 'rgba(10, 15, 20, 0.80)', halo: 'rgba(255, 255, 255, 0.52)', w: 1.55 },
-    { color: 'rgba(12, 18, 24, 0.68)', halo: 'rgba(255, 255, 255, 0.44)', w: 1.35 },
+    { color: 'rgba(10, 15, 20, 0.84)', halo: 'rgba(255, 255, 255, 0.56)', w: 1.6 },
+    { color: 'rgba(11, 17, 23, 0.74)', halo: 'rgba(255, 255, 255, 0.48)', w: 1.45 },
+    { color: 'rgba(12, 18, 24, 0.64)', halo: 'rgba(255, 255, 255, 0.41)', w: 1.3 },
     { color: 'rgba(12, 18, 24, 0.54)', halo: 'rgba(255, 255, 255, 0.34)', w: 1.15 },
-    { color: 'rgba(12, 18, 24, 0.38)', halo: 'rgba(255, 255, 255, 0.24)', w: 1.0 },
+    { color: 'rgba(12, 18, 24, 0.44)', halo: 'rgba(255, 255, 255, 0.27)', w: 1.05 },
+    { color: 'rgba(12, 18, 24, 0.34)', halo: 'rgba(255, 255, 255, 0.21)', w: 0.95 },
   ]
 
   const editorialStrokes = [
-    { color: 'rgba(244, 247, 249, 0.68)', w: 1.35 },
-    { color: 'rgba(244, 247, 249, 0.52)', w: 1.2 },
-    { color: 'rgba(244, 247, 249, 0.38)', w: 1.05 },
-    { color: 'rgba(244, 247, 249, 0.24)', w: 0.9 },
+    { color: 'rgba(244, 247, 249, 0.72)', w: 1.4 },
+    { color: 'rgba(244, 247, 249, 0.60)', w: 1.28 },
+    { color: 'rgba(244, 247, 249, 0.49)', w: 1.16 },
+    { color: 'rgba(244, 247, 249, 0.39)', w: 1.05 },
+    { color: 'rgba(244, 247, 249, 0.30)', w: 0.96 },
+    { color: 'rgba(244, 247, 249, 0.22)', w: 0.88 },
   ]
 
   // Pre-sample azimuths & elevations once so we can cull background ridgelines hidden behind nearer ridges
@@ -344,7 +408,7 @@ function drawRidgelines(
     }
 
     if (style === 'capsule') {
-      const spec = capsuleStrokes[b]
+      const spec = capsuleStrokes[Math.min(b, capsuleStrokes.length - 1)]
       ctx.strokeStyle = spec.halo
       ctx.lineWidth = (spec.w + 1.4) * scale
       ctx.stroke()
@@ -353,7 +417,7 @@ function drawRidgelines(
       ctx.lineWidth = spec.w * scale
       ctx.stroke()
     } else {
-      const spec = editorialStrokes[b]
+      const spec = editorialStrokes[Math.min(b, editorialStrokes.length - 1)]
       ctx.strokeStyle = spec.color
       ctx.lineWidth = spec.w * scale
       ctx.stroke()
@@ -376,21 +440,22 @@ function drawCapsuleLabels(
   visible: Array<{ candidate: PeakCandidate; x: number; y: number }>,
   options: DisplayOptions,
   scale: number,
+  hudRects: Rect[],
 ): PlacedLabel[] {
   const placed: PlacedLabel[] = []
-  const occupied: Rect[] = []
-  const stems: Rect[] = []
+  const occupied: RotatedBox[] = []
+  const stems: StemSeg[] = []
 
   const fontSize = Math.round(12.5 * scale)
   const eleFontSize = Math.round(11 * scale)
   const pillH = Math.round(23 * scale)
   const padX = Math.round(9 * scale)
   const angleRad = -Math.PI / 4 // -45° iconic PeakVisor tilt
-  const cos45 = Math.SQRT1_2
+  const cos45 = COS45
 
-  const topSafe = Math.round(54 * scale)
+  const topSafe = Math.round(28 * scale)
   const bottomSafe = height - Math.round((options.showCaptionBar ? 74 : 28) * scale)
-  const tiers = [36, 70, 106, 142, 178].map((t) => Math.round(t * scale))
+  const tiers = [22, 48, 78, 112, 148, 186].map((t) => Math.round(t * scale))
 
   for (const item of visible) {
     const { candidate, x, y } = item
@@ -414,40 +479,48 @@ function drawCapsuleLabels(
     const leftW = nameW + padX * 1.65 + (peak.t === 'b' ? 8 * scale : 0)
     const totalW = leftW + rightW
 
-    // Bounding box of a -45° rotated pill anchored at bottom-left (x, leaderTopY)
+    // Exact screen AABB of -45° rotated pill anchored at (x, topY)
+    const halfH = pillH * 0.5
     const projW = (totalW + pillH) * cos45
     const projH = (totalW + pillH) * cos45
 
     let chosenTopY: number | null = null
-    let chosenRect: Rect | null = null
+    let chosenBox: RotatedBox | null = null
 
     for (const tier of tiers) {
       const topY = y - tier
-      const box: Rect = {
-        x: x - pillH * 0.35,
-        y: topY - projH + pillH * 0.35,
+      const aabb: Rect = {
+        x: x - halfH * cos45,
+        y: topY - totalW * cos45 - halfH * cos45,
         w: projW,
         h: projH,
       }
-      const stemRect: Rect = {
-        x: x - 4 * scale,
-        y: topY,
-        w: 8 * scale,
-        h: Math.max(4, y - topY + 4 * scale),
-      }
-      if (box.y < topSafe || box.x + box.w > width - 8 * scale || box.x < 6 * scale) continue
+      if (aabb.y < topSafe || aabb.x + aabb.w > width - 8 * scale || aabb.x < 6 * scale) continue
       if (y > bottomSafe) continue
-      const hitsLabel = occupied.some((r) => rectsOverlap(r, box, 6 * scale))
-      const hitsExistingStem = stems.some((s) => rectsOverlap(s, box, 4 * scale))
-      const stemHitsLabel = occupied.some((r) => rectsOverlap(r, stemRect, 3 * scale))
-      if (!hitsLabel && !hitsExistingStem && !stemHitsLabel) {
+
+      const u0 = (x - topY) * cos45
+      const v0 = (x + topY) * cos45
+      const rBox: RotatedBox = {
+        uMin: u0,
+        uMax: u0 + totalW,
+        vMin: v0 - halfH,
+        vMax: v0 + halfH,
+        aabb,
+      }
+      const stem: StemSeg = { x, yTop: topY, yBot: y }
+
+      const hitsLabel = occupied.some((r) => rotatedOverlap(r, rBox, 6 * scale))
+      const hitsHud = hudRects.some((hr) => rectHitsRotated(hr, rBox, 4 * scale))
+      const hitsExistingStem = stems.some((s) => stemHitsRotated(s, rBox, 4.5 * scale))
+      const stemHitsLabel = occupied.some((r) => stemHitsRotated(stem, r, 4 * scale))
+      if (!hitsLabel && !hitsHud && !hitsExistingStem && !stemHitsLabel) {
         chosenTopY = topY
-        chosenRect = box
+        chosenBox = rBox
         break
       }
     }
 
-    if (chosenTopY === null || !chosenRect) {
+    if (chosenTopY === null || !chosenBox) {
       // Quiet summit dot for peaks that couldn't claim clean whitespace
       ctx.beginPath()
       ctx.arc(x, y, 2.2 * scale, 0, Math.PI * 2)
@@ -456,21 +529,16 @@ function drawCapsuleLabels(
       continue
     }
 
-    occupied.push(chosenRect)
-    stems.push({
-      x: x - 4 * scale,
-      y: chosenTopY,
-      w: 8 * scale,
-      h: Math.max(4, y - chosenTopY + 5 * scale),
-    })
+    occupied.push(chosenBox)
+    stems.push({ x, yTop: chosenTopY, yBot: y })
     placed.push({
       candidate,
       anchorX: x,
       anchorY: y,
-      hitX: chosenRect.x,
-      hitY: chosenRect.y,
-      hitW: chosenRect.w,
-      hitH: chosenRect.h,
+      hitX: chosenBox.aabb.x,
+      hitY: chosenBox.aabb.y,
+      hitW: chosenBox.aabb.w,
+      hitH: chosenBox.aabb.h,
     })
 
     const alpha = occluded ? 0.54 : 1.0
@@ -567,6 +635,7 @@ function drawEditorialLabels(
   visible: Array<{ candidate: PeakCandidate; x: number; y: number }>,
   options: DisplayOptions,
   scale: number,
+  hudRects: Rect[],
 ): PlacedLabel[] {
   const placed: PlacedLabel[] = []
   const occupied: Rect[] = []
@@ -617,9 +686,10 @@ function drawEditorialLabels(
       if (box.y < topSafe || box.x < 8 * scale || box.x + box.w > width - 8 * scale) continue
       if (y > bottomSafe) continue
       const hitsLabel = occupied.some((r) => rectsOverlap(r, box, 8 * scale))
+      const hitsHud = hudRects.some((hr) => rectsOverlap(hr, box, 4 * scale))
       const hitsExistingStem = stems.some((s) => rectsOverlap(s, box, 5 * scale))
       const stemHitsLabel = occupied.some((r) => rectsOverlap(r, stemRect, 4 * scale))
-      if (!hitsLabel && !hitsExistingStem && !stemHitsLabel) {
+      if (!hitsLabel && !hitsHud && !hitsExistingStem && !stemHitsLabel) {
         chosenTopY = topY
         chosenRect = box
         break
@@ -845,6 +915,7 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
     paintBackdrop,
     photoSource,
     viewpoint,
+    avoidLiveHud,
   } = params
 
   const scale = params.uiScale ?? Math.max(0.88, Math.min(1.22, Math.min(width, height) / 480))
@@ -882,10 +953,26 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
     visible.push({ candidate: c, x: pt.x, y: pt.y })
   }
 
+  const hudRects: Rect[] = []
+  if (avoidLiveHud) {
+    // Top bar (left brand/viewpoint pill & right power/settings buttons)
+    hudRects.push({ x: 0, y: 0, w: Math.min(220, width * 0.45), h: 52 })
+    hudRects.push({ x: width - 104, y: 0, w: 104, h: 52 })
+    // Top-center simulation banner (only shown when camera isn't active)
+    if (paintBackdrop) {
+      const bannerW = Math.min(316, width * 0.72)
+      hudRects.push({ x: (width - bannerW) * 0.5, y: 48, w: bannerW, h: 40 })
+    }
+    // Bottom-center compass + style pills + shutter dock
+    const dockW = Math.min(300, width * 0.74)
+    const dockH = Math.min(182, height * 0.3)
+    hudRects.push({ x: (width - dockW) * 0.5, y: height - dockH, w: dockW, h: dockH })
+  }
+
   const placed =
     options.style === 'capsule'
-      ? drawCapsuleLabels(ctx, width, height, visible, options, scale)
-      : drawEditorialLabels(ctx, width, height, visible, options, scale)
+      ? drawCapsuleLabels(ctx, width, height, visible, options, scale, hudRects)
+      : drawEditorialLabels(ctx, width, height, visible, options, scale, hudRects)
 
   if (options.showCaptionBar) {
     drawEditorialCaptionBar(ctx, width, height, projection, viewpoint, scale)
