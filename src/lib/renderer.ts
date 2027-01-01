@@ -5,7 +5,7 @@ import {
   formatElevation,
   normalizeDeg,
   sampleHorizonBand,
-} from './geo'
+} from './geo.ts'
 import type {
   DisplayOptions,
   HorizonData,
@@ -147,36 +147,21 @@ export function projectToScreen(
   width: number,
   height: number,
 ): { x: number; y: number; inFront: boolean } {
-  const dAz = angleDiffDeg(bearingDeg, proj.headingDeg)
-  if (Math.abs(dAz) > 85) {
-    return { x: -9999, y: -9999, inFront: false }
-  }
-
-  const dAzRad = dAz * DEG2RAD
-  const elRad = elevDeg * DEG2RAD
-  const pitchRad = proj.pitchDeg * DEG2RAD
-
-  const cosEl = Math.cos(elRad)
-  const wx = cosEl * Math.sin(dAzRad)
-  const wy = Math.sin(elRad)
-  const wz = cosEl * Math.cos(dAzRad)
-
-  const cosP = Math.cos(pitchRad)
-  const sinP = Math.sin(pitchRad)
-  const cx = wx
-  const cy = wy * cosP - wz * sinP
-  const cz = wy * sinP + wz * cosP
-
-  if (cz <= 0.05) {
-    return { x: -9999, y: -9999, inFront: false }
-  }
+  // Rotate the world ray into camera space before the perspective divide.
+  // Independent azimuth/elevation tangents flatten slopes near the frame edges.
+  const az = angleDiffDeg(bearingDeg, proj.headingDeg) * DEG2RAD
+  const pitch = proj.pitchDeg * DEG2RAD
+  const el = elevDeg * DEG2RAD
+  const forward = Math.cos(el) * Math.cos(az)
+  const up = Math.sin(el)
+  const depth = forward * Math.cos(pitch) + up * Math.sin(pitch)
+  if (depth <= 1e-6) return { x: -9999, y: -9999, inFront: false }
 
   const f = (width * 0.5) / Math.tan((proj.hfovDeg * 0.5) * DEG2RAD)
-  const rx = (cx / cz) * f
-  const ry = -(cy / cz) * f
+  const rx = f * Math.cos(el) * Math.sin(az) / depth
+  const ry = f * (forward * Math.sin(pitch) - up * Math.cos(pitch)) / depth
 
-  // Apply horizon roll compensation if non-zero
-  if (Math.abs(proj.rollDeg) > 0.05) {
+  if (proj.rollDeg !== 0) {
     const r = -proj.rollDeg * DEG2RAD
     const cosR = Math.cos(r)
     const sinR = Math.sin(r)
@@ -192,6 +177,19 @@ export function projectToScreen(
     y: height * 0.5 + ry,
     inFront: true,
   }
+}
+
+/** Bound the azimuths of the four viewport corners after undoing roll and pitch. */
+function azimuthExtent(proj: CameraProjection, width: number, height: number): number {
+  const pitch = proj.pitchDeg * DEG2RAD
+  const roll = proj.rollDeg * DEG2RAD
+  const f = width / (2 * Math.tan(proj.hfovDeg * DEG2RAD / 2))
+  const w = width / 2 + 12
+  const h = height / 2 + 12
+  const right = w * Math.abs(Math.cos(roll)) + h * Math.abs(Math.sin(roll))
+  const up = h * Math.abs(Math.cos(roll)) + w * Math.abs(Math.sin(roll))
+  const forward = f * Math.cos(pitch) - up * Math.abs(Math.sin(pitch))
+  return forward <= 0 ? 180 : Math.atan2(right, forward) / DEG2RAD
 }
 
 /** Draw cover-cropped photo onto destination canvas without distortion */
@@ -260,6 +258,7 @@ function drawAlpineBackdrop(
   ctx.fillStyle = mist
   ctx.fillRect(0, 0, width, height)
 
+  const extent = azimuthExtent(proj, width, height)
   // If real DEM horizon is available, paint filled layered alpine ranges back-to-front
   if (horizon) {
     // Indexed by band: 0 = nearest (1.5km, darkest), 5 = farthest (120km, lightest atmospheric mist)
@@ -271,22 +270,20 @@ function drawAlpineBackdrop(
       'rgba(44, 68, 86, 0.80)', // band 4: 45km mid-far
       'rgba(58, 85, 106, 0.74)', // band 5: 120km far alpine mist
     ]
-    const samples = Math.max(90, Math.min(240, Math.round(width / 4)))
+    const samples = Math.max(Math.ceil(2 * extent / horizon.stepDeg), 90, Math.min(240, Math.round(width / 4)))
     for (let b = horizon.bandAngles.length - 1; b >= 0; b--) {
       const band = horizon.bandAngles[b]
       ctx.beginPath()
       let started = false
       for (let i = 0; i <= samples; i++) {
-        const px = (i / samples) * width
-        const azOffset =
-          Math.atan(((px - width * 0.5) / ((width * 0.5) / Math.tan((proj.hfovDeg * 0.5) * DEG2RAD)))) /
-          DEG2RAD
+        const azOffset = (2 * i / samples - 1) * extent
         const az = normalizeDeg(proj.headingDeg + azOffset)
         const el = sampleHorizonBand(band, horizon.stepDeg, az)
         if (el <= -44) continue
         const pt = projectToScreen(az, el, proj, width, height)
+        if (!pt.inFront) continue
         if (!started) {
-          ctx.moveTo(px, height + 2)
+          ctx.moveTo(pt.x, height + 2)
           ctx.lineTo(pt.x, pt.y)
           started = true
         } else {
@@ -304,7 +301,6 @@ function drawAlpineBackdrop(
   }
 
   // Graceful synthetic silhouette derived from real visible peak bearings/angles when DEM isn't loaded yet
-  const f = (width * 0.5) / Math.tan((proj.hfovDeg * 0.5) * DEG2RAD)
   const layers = [
     { minDist: 25000, maxDist: 120000, fill: 'rgba(44, 67, 83, 0.72)', baseEl: -1.8 },
     { minDist: 8000, maxDist: 30000, fill: 'rgba(28, 45, 58, 0.84)', baseEl: -3.5 },
@@ -323,8 +319,7 @@ function drawAlpineBackdrop(
     ctx.beginPath()
     ctx.moveTo(0, height + 2)
     for (let i = 0; i <= steps; i++) {
-      const px = (i / steps) * width
-      const azOffset = Math.atan((px - width * 0.5) / f) / DEG2RAD
+      const azOffset = (2 * i / steps - 1) * extent
       const az = normalizeDeg(proj.headingDeg + azOffset)
       // Gentle natural ridge baseline + Gaussian peaks at real summit positions
       let el =
@@ -341,7 +336,7 @@ function drawAlpineBackdrop(
         }
       }
       const pt = projectToScreen(az, el, proj, width, height)
-      ctx.lineTo(px, pt.y)
+      if (pt.inFront) ctx.lineTo(pt.x, pt.y)
     }
     ctx.lineTo(width, height + 2)
     ctx.closePath()
@@ -362,8 +357,8 @@ function drawRidgelines(
 ) {
   if (!horizon) return
 
-  const f = (width * 0.5) / Math.tan((proj.hfovDeg * 0.5) * DEG2RAD)
-  const samples = Math.max(96, Math.min(260, Math.round(width / 3.5)))
+  const extent = azimuthExtent(proj, width, height)
+  const samples = Math.max(Math.ceil(2 * extent / horizon.stepDeg), 96, Math.min(260, Math.round(width / 3.5)))
   const bandCount = horizon.bandAngles.length
 
   // Indexed by band: 0 = nearest (crispest), 5 = farthest (softest atmospheric line)
@@ -390,8 +385,7 @@ function drawRidgelines(
   const sampled: Float32Array[] = Array.from({ length: bandCount }, () => new Float32Array(samples + 1))
 
   for (let i = 0; i <= samples; i++) {
-    const px = (-0.1 + (i / samples) * 1.2) * width
-    const azOffset = Math.atan((px - width * 0.5) / f) / DEG2RAD
+    const azOffset = (2 * i / samples - 1) * extent
     const az = normalizeDeg(proj.headingDeg + azOffset)
     azList[i] = az
     for (let b = 0; b < bandCount; b++) {
@@ -418,6 +412,10 @@ function drawRidgelines(
         continue
       }
       const pt = projectToScreen(azList[i], el, proj, width, height)
+      if (!pt.inFront) {
+        penDown = false
+        continue
+      }
       if (!penDown) {
         ctx.moveTo(pt.x, pt.y)
         penDown = true
@@ -1047,7 +1045,7 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
   }
 
   // Filter visible candidates inside current horizontal FOV (fast linear scan; already priority-sorted!)
-  const halfFov = projection.hfovDeg * 0.56
+  const halfFov = azimuthExtent(projection, width, height)
   const visible: Array<{ candidate: PeakCandidate; x: number; y: number }> = []
   const maxVisibleCheck = 75
 
