@@ -1,11 +1,14 @@
 export type PeakTag = 'b' | 'x' // 'b' = 百岳, 'x' = 小百岳
+export type TerrainSource = 'taiwan' | 'southTyrol' | 'terrarium'
 
 export interface PeakRecord {
   id: string
   /** Source node for curated summits snapped to OpenStreetMap */
   osmId?: number
-  /** Traditional Chinese peak name */
+  /** Display name in Traditional Chinese or a local/international name */
   n: string
+  /** Search aliases in other languages and scripts */
+  a?: string[]
   /** Elevation in meters */
   e: number
   /** Latitude (WGS84) */
@@ -16,6 +19,8 @@ export interface PeakRecord {
   t?: PeakTag
   /** Optional topographic prominence in meters */
   p?: number
+  /** A named target of a featured overseas viewpoint, for label priority only */
+  landmark?: true
   /** Optional mountain range or region */
   r?: string
 }
@@ -30,6 +35,7 @@ export interface PeaksDataset {
 export interface Viewpoint {
   id: string
   name: string
+  aliases?: string[]
   region: string
   lat: number
   lon: number

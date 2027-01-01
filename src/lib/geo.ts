@@ -23,6 +23,18 @@ export function angleDiffDeg(target: number, current: number): number {
   return d
 }
 
+/** Conservative bounds for the same mean-latitude projection used by geoOffsetM. */
+export function radiusPadding(lat: number, radiusM: number) {
+  const latDelta = radiusM / 110500
+  const poleward = Math.min(90, Math.abs(lat) + latDelta / 2)
+  const lonDelta = Math.min(180, latDelta / Math.cos(poleward * DEG2RAD))
+  return { latDelta, lonDelta }
+}
+
+export function formatCoordinates(lat: number, lon: number, digits = 4) {
+  return `${Math.abs(lat).toFixed(digits)}°${lat < 0 ? 'S' : 'N'}, ${Math.abs(lon).toFixed(digits)}°${lon < 0 ? 'W' : 'E'}`
+}
+
 /** Circular exponential low-pass filter to eliminate compass jitter */
 export function smoothAngleDeg(prev: number, next: number, alpha: number): number {
   const delta = angleDiffDeg(next, prev)
@@ -38,7 +50,7 @@ export function geoOffsetM(
 ): { east: number; north: number; dist: number; bearingDeg: number } {
   const meanLatRad = ((originLat + targetLat) * 0.5) * DEG2RAD
   const dLatRad = (targetLat - originLat) * DEG2RAD
-  const dLonRad = (targetLon - originLon) * DEG2RAD
+  const dLonRad = angleDiffDeg(targetLon, originLon) * DEG2RAD
 
   const north = dLatRad * EARTH_RADIUS_M
   const east = dLonRad * EARTH_RADIUS_M * Math.cos(meanLatRad)
@@ -148,16 +160,12 @@ export function computePeakCandidates(
   const result: PeakCandidate[] = []
 
   // Rough lat/lon degree bounding box pre-filter for ultra-fast culling
-  const latPad = maxDistanceKm / 110.5
-  const lonPad = maxDistanceKm / (111.3 * Math.cos(viewpoint.lat * DEG2RAD))
-  const minLat = viewpoint.lat - latPad
-  const maxLat = viewpoint.lat + latPad
-  const minLon = viewpoint.lon - lonPad
-  const maxLon = viewpoint.lon + lonPad
+  const { latDelta, lonDelta } = radiusPadding(viewpoint.lat, maxDistM)
 
   for (let i = 0; i < peaks.length; i++) {
     const peak = peaks[i]
-    if (peak.la < minLat || peak.la > maxLat || peak.lo < minLon || peak.lo > maxLon) continue
+    if (Math.abs(peak.la - viewpoint.lat) > latDelta ||
+      Math.abs(angleDiffDeg(peak.lo, viewpoint.lon)) > lonDelta) continue
 
     const { dist, bearingDeg } = geoOffsetM(viewpoint.lat, viewpoint.lon, peak.la, peak.lo)
     // Skip the peak the user is currently standing directly on (< 120m)
@@ -166,11 +174,22 @@ export function computePeakCandidates(
     const elevDeg = elevationAngleDeg(eyeEle, peak.e, dist)
     const occluded = isPeakOccluded(horizon, bearingDeg, elevDeg, dist)
 
-    // Importance scoring: 百岳 > 小百岳 > visible close foreground peaks > high elevation & prominence
-    const tagBonus = peak.t === 'b' ? 5000 : peak.t === 'x' ? 2800 : 0
+    // Give the featured summits priority over their minor spurs, independently
+    // of prominence. The normal occlusion rules still apply to all landmarks.
+    const tagBonus = peak.t === 'b' ? 5000 : peak.t === 'x' ? 2800 : peak.landmark ? 1800 : 0
     const promBonus = (peak.p ?? 0) * 1.4
     const distDecay = 1 / (1 + dist / 18000)
-    const nearBonus = !occluded && dist < 3800 ? 4200 * (1 - dist / 3800) : 0
+    let nearBonus = 0
+    if (!occluded && dist < 3800) {
+      nearBonus = 4200 * (1 - dist / 3800)
+      if (peak.landmark) {
+        // Reserve space for skyline landmarks among nearby rock spires.
+        // A foreground landmark well below the skyline (e.g. Kala Patthar
+        // below Pumori) should not crowd out the mountain behind it.
+        const ridge = horizon ? sampleHorizonBand(horizon.maxAngles, horizon.stepDeg, bearingDeg) : -45
+        nearBonus = Math.min(nearBonus, ridge > elevDeg + 1 ? 1200 : 1800)
+      }
+    }
     const score =
       tagBonus + peak.e * 0.85 + promBonus + 650 * distDecay + nearBonus - (occluded ? 2600 : 0)
 
