@@ -11,11 +11,13 @@ export function useCamera({ paused, powerSaver }: UseCameraOptions) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const wantActiveRef = useRef(false)
+  const requestRef = useRef(0)
 
   const [status, setStatus] = useState<CameraStatus>('idle')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const stopStream = useCallback(() => {
+    requestRef.current++
     const stream = streamRef.current
     if (stream) {
       for (const track of stream.getTracks()) {
@@ -29,6 +31,7 @@ export function useCamera({ paused, powerSaver }: UseCameraOptions) {
   }, [])
 
   const startCamera = useCallback(async () => {
+    if (paused || document.hidden) return false
     if (!navigator.mediaDevices?.getUserMedia) {
       setStatus('unavailable')
       setErrorMsg('此瀏覽器不支援相機存取（需使用 HTTPS 安全連線）')
@@ -39,8 +42,9 @@ export function useCamera({ paused, powerSaver }: UseCameraOptions) {
     setStatus('requesting')
     setErrorMsg(null)
 
+    stopStream()
+    const request = requestRef.current
     try {
-      stopStream()
       const constraints: MediaStreamConstraints = {
         audio: false,
         video: {
@@ -52,14 +56,21 @@ export function useCamera({ paused, powerSaver }: UseCameraOptions) {
         },
       }
       const stream = await navigator.mediaDevices.getUserMedia(constraints)
+      // Permission may resolve after the user has frozen or hidden the app.
+      if (request !== requestRef.current || document.hidden) {
+        for (const track of stream.getTracks()) track.stop()
+        return false
+      }
       streamRef.current = stream
       if (videoRef.current) {
         videoRef.current.srcObject = stream
         await videoRef.current.play().catch(() => {})
       }
+      if (request !== requestRef.current) return false
       setStatus('active')
       return true
     } catch (err) {
+      if (request !== requestRef.current) return false
       wantActiveRef.current = false
       const name = err instanceof Error ? err.name : ''
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
@@ -71,7 +82,7 @@ export function useCamera({ paused, powerSaver }: UseCameraOptions) {
       }
       return false
     }
-  }, [powerSaver, stopStream])
+  }, [paused, powerSaver, stopStream])
 
   const stopCamera = useCallback(() => {
     wantActiveRef.current = false
@@ -83,17 +94,23 @@ export function useCamera({ paused, powerSaver }: UseCameraOptions) {
   useEffect(() => {
     const stream = streamRef.current
     const video = videoRef.current
-    if (!stream || !video) return
+    if (!stream) {
+      if (paused) stopStream()
+      // The tab may have been hidden and restored while still in the editor.
+      else if (wantActiveRef.current && !document.hidden) void startCamera()
+      return
+    }
+    if (!video) return
 
     for (const track of stream.getVideoTracks()) {
       track.enabled = !paused
     }
     if (paused) {
       video.pause()
-    } else if (status === 'active') {
+    } else {
       video.play().catch(() => {})
     }
-  }, [paused, status])
+  }, [paused, startCamera, stopStream])
 
   // Automatically release camera when app goes to background tab, resume when visible again
   useEffect(() => {

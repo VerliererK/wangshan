@@ -185,13 +185,12 @@ export default function App() {
       return
     }
     // Request iOS orientation permission immediately inside the click handler before awaiting camera
-    const sensorPromise = requestSensorPermission()
+    void requestSensorPermission()
     const camOk = await startCamera()
-    await sensorPromise
-    if (camOk && !viewpoint.isLiveGps) {
+    if (camOk && viewpoint.id !== 'live-gps') {
       startLiveGps()
     }
-  }, [cameraStatus, stopCamera, requestSensorPermission, startCamera, viewpoint.isLiveGps, startLiveGps])
+  }, [cameraStatus, stopCamera, requestSensorPermission, startCamera, viewpoint.id, startLiveGps])
 
   // High-efficiency dirty-checked Canvas render loop (skips redraw when steady!)
   useEffect(() => {

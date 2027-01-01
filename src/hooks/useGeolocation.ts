@@ -11,9 +11,13 @@ export function useGeolocation(paused: boolean) {
   const [accuracyM, setAccuracyM] = useState<number | null>(null)
 
   const watchIdRef = useRef<number | null>(null)
+  const requestRef = useRef(0)
   const useLiveGpsRef = useRef(false)
 
   const stopWatch = useCallback(() => {
+    // getCurrentPosition cannot be cancelled. Ignore its callback if a new
+    // photo or manual location was selected in the meantime.
+    requestRef.current++
     if (watchIdRef.current !== null && 'geolocation' in navigator) {
       navigator.geolocation.clearWatch(watchIdRef.current)
       watchIdRef.current = null
@@ -21,6 +25,7 @@ export function useGeolocation(paused: boolean) {
   }, [])
 
   const startLiveGps = useCallback(() => {
+    if (document.hidden) return
     if (!('geolocation' in navigator)) {
       setGpsStatus('error')
       setGpsError('此裝置不支援 GPS 定位')
@@ -32,37 +37,39 @@ export function useGeolocation(paused: boolean) {
     setGpsError(null)
     stopWatch()
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      (pos) => {
-        const { latitude, longitude, altitude, accuracy } = pos.coords
-        setAccuracyM(Math.round(accuracy))
-        setGpsStatus('locked')
-        setViewpoint({
-          id: 'live-gps',
-          name: '目前位置',
-          region: `${latitude.toFixed(4)}°N, ${longitude.toFixed(4)}°E`,
-          lat: latitude,
-          lon: longitude,
-          // If GPS altitude is unavailable, 0 will be automatically raised to DEM ground + 2m by Worker
-          ele: typeof altitude === 'number' && Number.isFinite(altitude) ? Math.round(altitude) : 0,
-          isLiveGps: true,
-        })
-      },
-      (err) => {
-        setGpsStatus('error')
-        setGpsError(
-          err.code === err.PERMISSION_DENIED
-            ? '未取得定位權限，可先選擇台灣熱門山頂模擬視野'
-            : '暫時無法取得 GPS 訊號',
-        )
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 15000,
-        timeout: 15000,
-      },
-    )
-  }, [stopWatch])
+    const request = requestRef.current
+    const success = ({ coords }: GeolocationPosition) => {
+      if (request !== requestRef.current || document.hidden) return
+      const { latitude, longitude, altitude, accuracy } = coords
+      setAccuracyM(Math.round(accuracy))
+      setGpsStatus('locked')
+      setViewpoint({
+        id: 'live-gps',
+        name: '目前位置',
+        region: `${latitude.toFixed(4)}°N, ${longitude.toFixed(4)}°E`,
+        lat: latitude,
+        lon: longitude,
+        ele: typeof altitude === 'number' && Number.isFinite(altitude) ? Math.round(altitude) : 0,
+        isLiveGps: true,
+      })
+    }
+    const failure = (err: GeolocationPositionError) => {
+      if (request !== requestRef.current || document.hidden) return
+      setGpsStatus('error')
+      setGpsError(
+        err.code === err.PERMISSION_DENIED
+          ? '未取得定位權限，可先選擇台灣熱門山頂模擬視野'
+          : '暫時無法取得 GPS 訊號',
+      )
+    }
+    const options = { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 }
+    if (paused) {
+      // Explicit location lookup inside Freeze Studio is a single fix.
+      navigator.geolocation.getCurrentPosition(success, failure, options)
+    } else {
+      watchIdRef.current = navigator.geolocation.watchPosition(success, failure, options)
+    }
+  }, [paused, stopWatch])
 
   const selectPreset = useCallback(
     (preset: Viewpoint) => {
