@@ -509,10 +509,10 @@ function drawCapsuleLabels(
       }
       const stem: StemSeg = { x, yTop: topY, yBot: y }
 
-      const hitsLabel = occupied.some((r) => rotatedOverlap(r, rBox, 6 * scale))
-      const hitsHud = hudRects.some((hr) => rectHitsRotated(hr, rBox, 4 * scale))
-      const hitsExistingStem = stems.some((s) => stemHitsRotated(s, rBox, 4.5 * scale))
-      const stemHitsLabel = occupied.some((r) => stemHitsRotated(stem, r, 4 * scale))
+      const hitsLabel = occupied.some((r) => rotatedOverlap(r, rBox, 10 * scale))
+      const hitsHud = hudRects.some((hr) => rectHitsRotated(hr, rBox, 5 * scale))
+      const hitsExistingStem = stems.some((s) => stemHitsRotated(s, rBox, 5 * scale))
+      const stemHitsLabel = occupied.some((r) => stemHitsRotated(stem, r, 4.5 * scale))
       if (!hitsLabel && !hitsHud && !hitsExistingStem && !stemHitsLabel) {
         chosenTopY = topY
         chosenBox = rBox

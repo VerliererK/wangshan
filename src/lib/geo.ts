@@ -161,11 +161,13 @@ export function computePeakCandidates(
     const elevDeg = elevationAngleDeg(eyeEle, peak.e, dist)
     const occluded = isPeakOccluded(horizon, bearingDeg, elevDeg, dist)
 
-    // Importance scoring: 百岳 > 小百岳 > high elevation & prominence > angular prominence/closeness
+    // Importance scoring: 百岳 > 小百岳 > visible close foreground peaks > high elevation & prominence
     const tagBonus = peak.t === 'b' ? 5000 : peak.t === 'x' ? 2800 : 0
     const promBonus = (peak.p ?? 0) * 1.4
     const distDecay = 1 / (1 + dist / 18000)
-    const score = tagBonus + peak.e * 0.85 + promBonus + 650 * distDecay - (occluded ? 2600 : 0)
+    const nearBonus = !occluded && dist < 3000 ? 2200 * (1 - dist / 3000) : 0
+    const score =
+      tagBonus + peak.e * 0.85 + promBonus + 650 * distDecay + nearBonus - (occluded ? 2600 : 0)
 
     result.push({
       peak,
