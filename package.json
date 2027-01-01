@@ -9,7 +9,9 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "data:peaks": "node scripts/fetch-taiwan-peaks.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "data:world": "node scripts/fetch-world-peaks.mjs",
+    "photos:world": "node scripts/fetch-world-photos.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.98.0",

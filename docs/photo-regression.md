@@ -2,7 +2,7 @@
 
 ## 在本機重跑
 
-用已安裝的 Chromium 或 Chrome 測試 production build。腳本只接受本機網址，預覽尺寸為 375 × 812，會在載入後等候 Service Worker 啟用並重新整理。請把原始照片放在專案以外的同一個目錄，不要提交照片、輸出圖或 EXIF 檔案。
+用已安裝的 Chromium 或 Chrome 測試 production build。腳本只接受本機網址，預覽尺寸為 375 × 812。為了確保連線限制及本機圖磚回放生效，腳本會停用 Service Worker。測試 PWA 快取時另開瀏覽器，首次載入後約兩秒重新整理。請把原始照片放在專案以外的同一個目錄，不要提交照片、輸出圖或 EXIF 檔案。
 
 ```sh
 npm run build
@@ -17,9 +17,40 @@ uv run --with playwright python scripts/check-photos.py /path/to/photos --browse
 
 若用 `BASE_PATH=/wangshan/` 建置，預覽伺服器也要帶同一個環境變數，並在腳本指令加上 `--url http://127.0.0.1:4173/wangshan/`。
 
-腳本會檢查 GPS 讀取、水平溢出、四個角度欄位和已知案例的結果。下表前七組共 12 張照片和兩張本機參考照片須自動對齊，方位與參考值的最短角差須小於 12°。最後一組四張須保留手動設定。參考方位只用來發現大幅偏移。四項角度的數值回歸由 `npm test` 使用已知相機投影的合成影像測試。
+腳本會檢查 GPS 讀取、水平溢出、四個角度欄位和已知案例的結果。台灣表格前七組共 12 張照片和兩張本機參考照片須自動對齊，方位與參考值的最短角差須小於 12°。最後一組四張須保留手動設定。參考方位只用來發現大幅偏移。四項角度的數值回歸由 `npm test` 使用已知相機投影的合成影像測試。
 
-## 公開 GPS 照片
+## 海外 GPS 照片
+
+點選表中的 Wikimedia Commons 編號，從檔案頁下載原始 JPEG。在望山點「載入照片」即可測試。請保留 EXIF，縮圖及通訊軟體轉傳的照片可能移除 GPS。各張照片的作者與授權見原頁。
+
+也可以用 Node.js 22.18 以上版本整批下載。以下指令會驗證檔案內的 GPS 是否符合預期。省略編號會下載 [18 張原圖](../scripts/world-photos.json)，約 33 MiB。重跑時會檢查既有檔案，僅下載缺少的照片。
+
+```sh
+npm run photos:world -- /tmp/wangshan-photos 52592661 62739568 32946777 162544086
+npm run photos:world -- /tmp/wangshan-photos
+uv run --with playwright python scripts/check-photos.py /tmp/wangshan-photos --browser /path/to/chromium --terrarium
+```
+
+預設只允許本機連線。`--terrarium` 另允許向 AWS 讀取地形圖磚，請求會透露大致區域。若已有 Terrarium 圖磚，可改用 `--tiles /path/to/terrarium` 離線重播，目錄結構為 `z/x/y.png`。照片本身不會上傳。
+
+| 拍攝區域 | Commons 原圖 | 檢查重點 |
+| --- | --- | --- |
+| 日本河口湖 | [52592661](https://commons.wikimedia.org/?curid=52592661)、[156666750](https://commons.wikimedia.org/?curid=156666750) | 第一張無方位及高度。第二張為等效 178 mm 長焦，富士山與較近的白山岳分開標示 |
+| 立山室堂 | [54263744](https://commons.wikimedia.org/?curid=54263744) | 立山大汝山、雄山 |
+| 上高地河童橋 | [198049588](https://commons.wikimedia.org/?curid=198049588)、[53021776](https://commons.wikimedia.org/?curid=53021776) | 直幅與橫幅的奥穂高岳 |
+| 多洛米蒂三尖峰 | [62739568](https://commons.wikimedia.org/?curid=62739568)、[62739569](https://commons.wikimedia.org/?curid=62739569)、[80023291](https://commons.wikimedia.org/?curid=80023291) | 山屋前的兩張與步道近照都應由左至右標出 Cima Piccola、Cima Grande、Cima Ovest |
+| Seceda | [75681577](https://commons.wikimedia.org/?curid=75681577) | Ferméda di Sotto |
+| 尼泊爾南池附近 | [32946246](https://commons.wikimedia.org/?curid=32946246) | 聖母峰與 Ama Dablam |
+| Kala Patthar 一帶 | [32946777](https://commons.wikimedia.org/?curid=32946777)、[32946772](https://commons.wikimedia.org/?curid=32946772)、[79529035](https://commons.wikimedia.org/?curid=79529035) | 前兩張有聖母峰，第三張朝北看普莫里峰 |
+| EBC 南坡基地營附近 | [162544086](https://commons.wikimedia.org/?curid=162544086) | 明亮雪稜與天空、章子峰與聖母峰、EXIF 高度偏低的落款 |
+| Kala Patthar 其他畫面 | [32946774](https://commons.wikimedia.org/?curid=32946774)、[32946775](https://commons.wikimedia.org/?curid=32946775)、[32946779](https://commons.wikimedia.org/?curid=32946779) | 比對信心不足，應保留手調 |
+| EBC 健行沿線長焦 | [59352849](https://commons.wikimedia.org/?curid=59352849) | GPS 以度與小數分儲存，秒數為 0/0，僅檢查座標及可編輯角度 |
+
+前八組共 14 張會檢查自動對齊、參考方位角差小於 5° 及實際繪出的山名。所有 18 張會核對匯入後的經緯度。這是挑選過的回歸案例。另行試跑的 72 張海外 GPS 照片中有 28 張自動套用，其他保留手調，包含雲霧、近拍及全景接圖。這些數字無法代表實地準確率。詳見[海外地形與山頭資料](world-peaks.md)。
+
+其中六張另在原圖等比例縮至寬 1,000 px 後，以左上角為原點，人工標出 11 個峰頂。腳本從預覽的 Canvas 讀回標籤引線端點，以相同尺度計算到參考點的直線距離，超過或等於 20 px 視為回歸。此次 Chromium 回放的中位數為 7.0 px，最大值為 12.3 px。人工參考點受山頂輪廓、光影和拍攝角度影響，僅供重跑時比較。
+
+## 台灣公開 GPS 照片
 
 從 Wikimedia Commons 檔案頁的「原始檔案」下載 JPEG，保留 EXIF，命名為 `commons-<pageid>.jpg`。例如 [106069014](https://commons.wikimedia.org/?curid=106069014) 存為 `commons-106069014.jpg`。每張照片的作者和授權請見原頁。
 

@@ -1,15 +1,17 @@
 # 望山 Wangshan
 
-開源、免帳號、低耗電的 **台灣 AR 認山頭 PWA** —— 專為現場相機即時辨識台灣群山與 **Instagram 質感無雜訊出圖** 打造。
+開源、免帳號的 **AR 認山頭 PWA**。在台灣和海外都能開啟相機或載入 GPS 照片，對照山名與稜線，再匯出適合 Instagram 的照片。
+
+想先試海外山景，可以點左上角的地名，選「日本 → 河口湖大石公園」、「多洛米蒂 → 三尖峰山屋」或「尼泊爾 EBC → Kala Patthar」。也可以直接[下載帶 GPS 的實照](docs/photo-regression.md#海外-gps-照片)匯入。
 
 ## 核心特色
 
 * **即時 AR 相機認山頭**
-  * 透過裝置 GPS 與 3D 歐拉角姿態換算（同時支援手機直拍與橫拍），搭配內政部 20m DTM 與 Terrarium 備援圖磚在 Web Worker 計算真實地形天際線與山脊遮蔽。
+  * 透過裝置 GPS 與 3D 歐拉角姿態換算（同時支援手機直拍與橫拍），在 Web Worker 使用台灣內政部 20m DTM、全球 Terrarium 圖磚及部分地區的高解析度地形，計算天際線與山脊遮蔽。
   * **單指拖曳微調方位／仰角**、**雙指縮放校正鏡頭 FOV**，輕鬆克服山區手機羅盤偏移。
 * **從相簿認山頭**
   * 匯入照片後讀取 EXIF GPS，從照片中的天空邊界與拍攝點四周的地形估算方位、仰角、水平傾角和水平視角（FOV）。缺少 GPS 時可搜尋山頭、選擇展望點或輸入座標。
-  * 照片只在裝置上處理。地形資料依位置下載，照片及 EXIF 不會隨圖磚請求送出。
+  * 照片只在裝置上處理。網站依位置下載山頭分區與地形，搜尋時依山名前綴取用索引。請求不含照片、完整座標或搜尋原文，服務端可從檔名推知大致範圍。
 * **先定格微調，再輸出高清無雜訊 IG 圖**
   * 按下快門後立即定格畫面並暫停相機省電，可在靜止照片上細調稜線對齊，**點擊任一山名可單獨隱藏**不需要的小山頭。
   * 一鍵切換輸出比例：**`9:16`（IG 限動）**、**`4:5`（IG 貼文）**、**`1:1`**、**`16:9`（橫式風景）**、**原始比例**，光學自動換算 FOV 保持山名與實景精準貼合。
@@ -27,6 +29,20 @@
 
 * 內建台灣 **百岳（100 座）**、**小百岳（100 座）** 與 3000 公尺級主要山峰優先權重，並附帶 OpenStreetMap Overpass 腳本（`npm run data:peaks`），於 GitHub Actions 部署時自動合併全台灣 `natural=peak` 山頭資料。此版快照共 4,470 座。
 * 內建 8 個台灣熱門展望點（合歡山主峰、松雪樓、玉山主峰、玉山北峰、中霸坪步道、阿里山小笠原山、七星山主峰、象山），在室內或電腦瀏覽器也能直接測試。
+
+## 海外山頭與展望點
+
+海外快照收錄 **519,263 座**有名稱和海拔的 OSM 山峰與火山。依即時 GPS、照片 EXIF 或手動拍攝點載入附近分區。支援直接搜尋「富士山」、「Tre Cime」、「Drei Zinnen」、「聖母峰」、「Ama Dablam」等名稱。選取山頂會把相機放在該山頂，若要遠看山峰，請選附近的展望點。
+
+| 地區 | 可直接試看的拍攝點 |
+| --- | --- |
+| 日本 | 河口湖大石公園、立山室堂、上高地河童橋 |
+| 義大利多洛米蒂 | 三尖峰山屋、Seceda 刀鋒山 |
+| 尼泊爾 EBC 健行沿線 | 南池展望點、Tengboche、Kala Patthar、EBC 南坡基地營 |
+
+其他地區可輸入兩個字以上的山名前綴或貼上 WGS84 十進位座標，南緯、西經用負數。海外會暫停「僅百岳」篩選，回到台灣自動恢復。行前請在有網路時先開啟預計造訪的區域，待地形和山名載入後，再測試離線重開。裝置可能清除快取，沒有收錄或遮蔽判斷有誤的山頭請勿用於導航。
+
+詳見[海外資料來源、地形精度與重建方式](docs/world-peaks.md)。
 
 ## 本地開發
 
@@ -51,7 +67,8 @@ npm run data:peaks
 
 * 程式碼採 **MIT License** 開源。
 * 高程圖磚：[AWS Open Data Terrain Tiles (Terrarium)](https://registry.opendata.aws/terrain-tiles/)
-* 山頭資料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 與台灣百岳／小百岳名錄合併。衍生資料庫 `public/data/peaks-tw.json` 依 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。百岳與小百岳的 `osmId` 為對應節點，其他 OSM 山峰的 `id` 以 `o` 開頭。
+* 山頭資料來自 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，台灣另合併百岳／小百岳名錄。衍生資料庫 `public/data/peaks-tw.json`、`public/data/world/` 與 `src/data/peaks-world.json` 依 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。百岳與小百岳的 `osmId` 為對應節點，其他 OSM 山峰的 `id` 以 `o` 開頭。
+* 三尖峰與 Seceda 近景網格取自南蒂羅爾自治省 [Modello Digitale del Terreno (DTM 2,5m)](https://data.civis.bz.it/it/dataset/modello-digitale-del-terreno-dtm-25m)，依 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 提供。
 
 ## 照片校準
 
@@ -64,7 +81,7 @@ npm run data:peaks
 
 全台圖磚取自內政部 20m DTM，依觀測位置按需載入，不加入 PWA 預快取。近景 120m 至 3.8km 使用原始網格間距，中景至 18km、遠景至 120km 分別以 80m 和 320m 取樣。遠景混合區塊平均值和最高點，減少山脊被抹平的情況。全台圖磚以整數公尺儲存，大小霸和玉山保留原有的分米精度近景網格。地形只能近似峭壁，不含樹冠、建築和雲層。
 
-即時 AR 使用 0.5° 方位間隔。匯入時若 EXIF 推估水平視角小於 20°，才會使用 0.125° 間隔，並把 20m 網格延伸到 9km。照片比對在獨立 Worker 內使用長邊最多 520px 的縮圖，結束後立即釋放。
+即時 AR 使用 0.5° 方位間隔。匯入時若 EXIF 推估水平視角小於 20°，才會使用 0.125° 間隔，在台灣另把 20m 網格延伸到 9km。照片比對在獨立 Worker 內使用長邊最多 520px 的縮圖，結束後立即釋放。
 
 加里山一帶有官方資料缺值，另有部分離島未涵蓋。遇到缺值或圖磚失效時，Worker 會向 Terrarium 取得備援資料。若地形來源都不可用，仍可使用山峰的方位與仰角。遮蔽只取山峰前方至少 80m 且距離至少縮短 4% 的累積地形角度，保留高度和角度容差。9km 外的遮蔽紀錄約每增加 1% 距離取一次，減少漏掉遠峰前方山脊的情形。
 
