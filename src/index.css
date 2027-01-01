@@ -593,9 +593,38 @@ input[type='range'] {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: calc(10px + var(--safe-top)) 14px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
+}
+
+.studio-header-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+@media (max-width: 440px) {
+  .studio-header .glass-pill {
+    padding-inline: 9px;
+    gap: 4px;
+  }
+
+  .studio-header-actions:has(> :nth-child(3)) .glass-pill span {
+    display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .studio-header {
+    padding-inline: 8px;
+  }
+
+  .studio-header-actions .glass-pill:last-child span {
+    display: none;
+  }
 }
 
 .studio-stage {
@@ -825,4 +854,30 @@ input[type='range'] {
 .studio-slider input {
   width: 100%;
   min-width: 0;
+}
+
+/* On a horizontal phone a full-height control stack leaves no preview. */
+@media (orientation: landscape) and (max-height: 540px) {
+  .studio-overlay {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(285px, 44vw, 400px);
+    grid-template-rows: auto minmax(0, 1fr);
+    padding-inline: var(--safe-left) var(--safe-right);
+  }
+
+  .studio-header {
+    grid-column: 1 / -1;
+    padding-block: calc(5px + var(--safe-top)) 5px;
+  }
+
+  .studio-controls {
+    min-width: 0;
+    padding: 8px 10px calc(8px + var(--safe-bottom));
+    gap: 6px;
+    overflow: hidden auto;
+  }
+
+  .studio-controls > * {
+    flex-shrink: 0;
+  }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Check,
@@ -10,8 +10,12 @@ import {
   RotateCcw,
   Share2,
   SlidersHorizontal,
+  WandSparkles,
 } from 'lucide-react'
+import { usePhotoAlignment } from '../hooks/usePhotoAlignment'
 import type { TerrainStatus } from '../hooks/useTerrain'
+import { DEM_BANDS } from '../lib/dem'
+import { MIN_PHOTO_FOV, MAX_PHOTO_FOV } from '../lib/exif'
 import {
   ASPECT_PRESETS,
   computeCroppedHfov,
@@ -19,6 +23,7 @@ import {
   resolveExportDimensions,
 } from '../lib/exporter'
 import { normalizeDeg } from '../lib/geo'
+import type { AlignmentHints, AlignmentSolution } from '../lib/photoAlignment'
 import { renderPeakScene } from '../lib/renderer'
 import type {
   AspectRatioKey,
@@ -72,6 +77,8 @@ interface FreezeStudioProps {
   initialPitchDeg: number
   initialRollDeg: number
   isImportedPhoto?: boolean
+  autoAlign?: boolean
+  alignmentHints?: AlignmentHints
   photoDateLabel?: string
   exifNotice?: string | null
   terrainStatus?: TerrainStatus
@@ -93,6 +100,8 @@ export function FreezeStudio({
   initialPitchDeg,
   initialRollDeg,
   isImportedPhoto = false,
+  autoAlign = false,
+  alignmentHints,
   photoDateLabel,
   exifNotice = null,
   terrainStatus = 'ready',
@@ -124,13 +133,14 @@ export function FreezeStudio({
   const [headingOffset, setHeadingOffset] = useState(0)
   const [pitchOffset, setPitchOffset] = useState(0)
   const [rollOffset, setRollOffset] = useState(0)
-  const initialFov = Math.max(14, Math.min(112, initialPhotoHfovDeg))
+  const initialFov = Math.max(MIN_PHOTO_FOV, Math.min(MAX_PHOTO_FOV, initialPhotoHfovDeg))
   const [currentPhotoHfov, setPhotoHfov] = useState(initialFov)
   const [hiddenPeakIds, setHiddenPeakIds] = useState<Set<string>>(() => new Set())
   const [showCalibrateSliders, setShowCalibrateSliders] = useState(isImportedPhoto)
   const [frameSize, setFrameSize] = useState({ w: 320, h: 520 })
   const [exporting, setExporting] = useState(false)
   const [toast, setToast] = useState<string | null>(exifNotice)
+  const [foreground, setForeground] = useState<{ viewpoint: Viewpoint; bands: number } | null>(null)
 
   const srcW = photoCanvas?.width ?? fallbackSrcSize.width
   const srcH = photoCanvas?.height ?? fallbackSrcSize.height
@@ -138,39 +148,59 @@ export function FreezeStudio({
   const currentPitch = Math.max(-45, Math.min(55, initialPitchDeg + pitchOffset))
   const currentRoll = Math.max(-18, Math.min(18, initialRollDeg + rollOffset))
 
-  const updateOption = useCallback(
-    <K extends keyof DisplayOptions>(key: K, val: DisplayOptions[K]) => {
-      setOptions((prev) => {
-        const next = { ...prev, [key]: val }
-        onSyncOptions(next)
-        return next
-      })
-    },
-    [onSyncOptions],
-  )
+  const applyAlignment = useCallback((solution: AlignmentSolution | null) => {
+    if (!solution) {
+      setToast('稜線不明確，已保留設定 · 可換拍攝點或手動微調')
+      return
+    }
+    const { projection: result, visibleBands } = solution
+    setHeadingOffset(result.headingDeg - initialHeadingDeg)
+    setPitchOffset(result.pitchDeg - initialPitchDeg)
+    setRollOffset(result.rollDeg - initialRollDeg)
+    setPhotoHfov(result.hfovDeg)
+    setForeground(visibleBands ? { viewpoint, bands: visibleBands } : null)
+    setToast(visibleBands
+      ? '已自動對齊近景 · 重置可恢復遠景'
+      : '已自動對齊 · 可拖曳或調整角度')
+  }, [initialHeadingDeg, initialPitchDeg, initialRollDeg, viewpoint])
+
+  const alignment = usePhotoAlignment({
+    photo: photoCanvas, horizon, viewpoint, automatic: autoAlign,
+    hints: alignmentHints, onResult: applyAlignment,
+  })
+
+  // If haze hid the distant skyline, preview and export exactly the bands
+  // that matched. A new location, retry or reset always starts with all bands.
+  const visibleBands = foreground?.viewpoint === viewpoint ? foreground.bands : undefined
+  const scene = useMemo(() => {
+    if (!visibleBands || !horizon) return { horizon, candidates }
+    const limit = DEM_BANDS[visibleBands - 1].maxDistM
+    return {
+      horizon: { ...horizon, bandAngles: horizon.bandAngles.slice(0, visibleBands) },
+      candidates: candidates.filter(c => c.distanceM <= limit),
+    }
+  }, [visibleBands, horizon, candidates])
+
+  function updateOption<K extends keyof DisplayOptions>(key: K, val: DisplayOptions[K]) {
+    const next = { ...options, [key]: val }
+    setOptions(next)
+    onSyncOptions(next)
+  }
 
   // Fit preview frame neatly inside available stage area for any aspect ratio
   useEffect(() => {
-    const computeFrame = () => {
-      const el = stageRef.current
-      if (!el) return
-      const availW = Math.max(180, el.clientWidth - 24)
-      const availH = Math.max(180, el.clientHeight - 24)
-      const { width: targetW, height: targetH } = resolveExportDimensions(aspect, srcW, srcH)
-      const ratio = targetW / targetH
-
-      let w = availW
-      let h = w / ratio
-      if (h > availH) {
-        h = availH
-        w = h * ratio
-      }
-      setFrameSize({ w: Math.round(w), h: Math.round(h) })
-    }
-
-    computeFrame()
-    const obs = new ResizeObserver(computeFrame)
-    if (stageRef.current) obs.observe(stageRef.current)
+    const stage = stageRef.current
+    if (!stage) return
+    const { width, height } = resolveExportDimensions(aspect, srcW, srcH)
+    const obs = new ResizeObserver(([{ contentRect }]) => {
+      // Use the content box so CSS padding never squashes the calibrated image.
+      const scale = Math.min(contentRect.width / width, contentRect.height / height)
+      if (scale > 0) setFrameSize({
+        w: Math.max(1, Math.round(width * scale)),
+        h: Math.max(1, Math.round(height * scale)),
+      })
+    })
+    obs.observe(stage)
     return () => obs.disconnect()
   }, [aspect, srcW, srcH])
 
@@ -197,8 +227,7 @@ export function FreezeStudio({
         rollDeg: currentRoll,
         hfovDeg,
       },
-      candidates,
-      horizon,
+      ...scene,
       options,
       hiddenPeakIds,
       paintBackdrop: !photoCanvas,
@@ -214,8 +243,7 @@ export function FreezeStudio({
     currentPhotoHfov,
     srcW,
     srcH,
-    candidates,
-    horizon,
+    scene,
     options,
     hiddenPeakIds,
     photoCanvas,
@@ -234,6 +262,7 @@ export function FreezeStudio({
   } | null>(null)
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    alignment.cancel()
     e.currentTarget.setPointerCapture(e.pointerId)
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (pointersRef.current.size === 2) {
@@ -264,7 +293,7 @@ export function FreezeStudio({
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
       if (dist > 10 && pinchStartRef.current.dist > 10) {
         const ratio = pinchStartRef.current.dist / dist
-        const clamped = Math.max(14, Math.min(112, pinchStartRef.current.hfov * ratio))
+        const clamped = Math.max(MIN_PHOTO_FOV, Math.min(MAX_PHOTO_FOV, pinchStartRef.current.hfov * ratio))
         setPhotoHfov(Math.round(clamped * 10) / 10)
       }
       return
@@ -329,6 +358,7 @@ export function FreezeStudio({
   }, [toast, exifNotice])
 
   const handleExport = async () => {
+    alignment.cancel()
     setExporting(true)
     try {
       const res = await exportCleanPeakImage({
@@ -341,8 +371,7 @@ export function FreezeStudio({
           pitchDeg: currentPitch,
           rollDeg: currentRoll,
         },
-        candidates,
-        horizon,
+        ...scene,
         options,
         hiddenPeakIds,
         viewpoint,
@@ -359,19 +388,20 @@ export function FreezeStudio({
   }
 
   const hasAlignmentEdit =
-    Math.abs(headingOffset) > 0.1 ||
-    Math.abs(pitchOffset) > 0.1 ||
-    Math.abs(rollOffset) > 0.1 ||
+    visibleBands !== undefined ||
+    Math.abs(headingOffset) > 0.01 ||
+    Math.abs(pitchOffset) > 0.01 ||
+    Math.abs(rollOffset) > 0.01 ||
     Math.abs(currentPhotoHfov - initialFov) > 0.01
 
   const canNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
-  const hintText =
-    terrainStatus === 'loading'
-      ? '正在載入此座標的地形稜線…'
-      : toast ??
-        `方位 ${Math.round(currentHeading)}° · 仰角 ${currentPitch >= 0 ? '+' : ''}${currentPitch.toFixed(1)}° · 廣角 ${currentPhotoHfov.toFixed(0)}° · 拖曳微調`
+  const angles = `方位 ${Math.round(currentHeading)}° · 仰角 ${currentPitch >= 0 ? '+' : ''}${currentPitch.toFixed(1)}° · 視角 ${currentPhotoHfov.toFixed(1)}°`
+  let hintText = toast ?? `${angles} · ${visibleBands ? '已對齊近景' : '拖曳微調'}`
+  if (terrainStatus === 'fallback' && photoCanvas) hintText = '無法取得地形 · 請手動微調'
+  if (terrainStatus === 'loading') hintText = '正在載入此座標的地形稜線…'
+  if (alignment.running) hintText = '正在比對照片與地形稜線…'
 
   const lensPresets = [
     { label: '超廣', fov: 88 },
@@ -408,16 +438,17 @@ export function FreezeStudio({
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <div className="studio-header-actions">
           {isImportedPhoto && onImportAnotherPhoto && (
             <button
               type="button"
               className="glass-pill"
               onClick={onImportAnotherPhoto}
               title="載入其他照片"
+              aria-label="換照片"
             >
               <ImagePlus size={14} />
-              換照片
+              <span>換照片</span>
             </button>
           )}
           {hiddenPeakIds.size > 0 && (
@@ -436,15 +467,19 @@ export function FreezeStudio({
               type="button"
               className="glass-pill"
               onClick={() => {
+                alignment.cancel()
                 setHeadingOffset(0)
                 setPitchOffset(0)
                 setRollOffset(0)
                 setPhotoHfov(initialFov)
+                setForeground(null)
+                setToast('已重置對齊')
               }}
               title="重置微調對齊"
+              aria-label="重置"
             >
               <RotateCcw size={14} />
-              重置
+              <span>重置</span>
             </button>
           )}
         </div>
@@ -468,7 +503,7 @@ export function FreezeStudio({
       </div>
 
       <div className="studio-controls">
-        <div className="studio-hint-bar">{hintText}</div>
+        <div className="studio-hint-bar" role="status">{hintText}</div>
         {/* Aspect Ratio Strip */}
         <div className="control-strip" role="group" aria-label="輸出比例">
           {ASPECT_PRESETS.map((preset) => (
@@ -486,6 +521,18 @@ export function FreezeStudio({
 
         {/* Style & Clean Layer Toggle Strip */}
         <div className="control-strip" role="group" aria-label="風格與圖層">
+          {photoCanvas && (
+            <button
+              type="button"
+              className="chip-btn"
+              disabled={!horizon || alignment.running}
+              onClick={alignment.start}
+              title="依拍攝位置重新比對原始照片稜線"
+            >
+              <WandSparkles size={13} />
+              自動對齊
+            </button>
+          )}
           <button
             type="button"
             className={`chip-btn ${options.style === 'capsule' ? 'teal-active' : ''}`}
@@ -547,7 +594,8 @@ export function FreezeStudio({
         </div>
 
         {showCalibrateSliders && (
-          <div className="studio-calibration">
+          <div className="studio-calibration"
+            onFocusCapture={alignment.cancel} onPointerDownCapture={alignment.cancel}>
             <div className="control-strip" role="group" aria-label="焦段快速切換" style={{ gridColumn: '1 / -1' }}>
               {lensPresets.map((lp) => (
                 <button
@@ -565,12 +613,12 @@ export function FreezeStudio({
               onCommit={(v) => setHeadingOffset(v - initialHeadingDeg)} />
             <AngleInput label="仰角" value={currentPitch} min={-45} max={55}
               onCommit={(v) => setPitchOffset(v - initialPitchDeg)} />
-            <AngleInput label="視角" value={currentPhotoHfov} min={14} max={112}
+            <AngleInput label="視角" value={currentPhotoHfov} min={MIN_PHOTO_FOV} max={MAX_PHOTO_FOV}
               onCommit={setPhotoHfov} />
             <AngleInput label="水平" value={currentRoll} min={-18} max={18}
               onCommit={(v) => setRollOffset(v - initialRollDeg)} />
             <label className="studio-slider">視角
-              <input type="range" aria-label="鏡頭廣角 (FOV)" min={14} max={112} step={0.1}
+              <input type="range" aria-label="鏡頭廣角 (FOV)" min={MIN_PHOTO_FOV} max={MAX_PHOTO_FOV} step={0.1}
                 value={currentPhotoHfov} onChange={(e) => setPhotoHfov(e.target.valueAsNumber)} />
             </label>
             <label className="studio-slider">水平

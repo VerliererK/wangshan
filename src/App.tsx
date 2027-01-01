@@ -20,6 +20,7 @@ import { estimatePhotoHfovDeg, loadPhotoFile } from './lib/exif'
 import { viewportHfovToPhotoHfov } from './lib/exporter'
 import { cardinalZh, computePeakCandidates, geoOffsetM, normalizeDeg } from './lib/geo'
 import { loadTaiwanPeaks } from './lib/peaks'
+import type { AlignmentHints } from './lib/photoAlignment'
 import { renderPeakScene } from './lib/renderer'
 import type { DisplayOptions, PeakRecord } from './types/peak'
 
@@ -32,6 +33,8 @@ interface FrozenShot {
   pitchDeg: number
   rollDeg: number
   isImportedPhoto?: boolean
+  hasPhotoGps?: boolean
+  alignmentHints?: AlignmentHints
   photoDateLabel?: string
   exifNotice?: string | null
 }
@@ -54,7 +57,7 @@ function resolveNearestSpotName(lat: number, lon: number, peaks: PeakRecord[]): 
       bestName = p.n
     }
   }
-  return bestName
+  return bestDist > 120 && bestDist < 800 ? `${bestName}附近` : bestName
 }
 
 const DEFAULT_OPTIONS: DisplayOptions = {
@@ -72,6 +75,7 @@ export default function App() {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const importIdRef = useRef(0)
   const [importError, setImportError] = useState<string | null>(null)
 
   const [peaks, setPeaks] = useState<PeakRecord[]>([])
@@ -83,6 +87,7 @@ export default function App() {
   )
 
   const [frozenShot, setFrozenShot] = useState<FrozenShot | null>(null)
+  const [selectedLocation, setSelectedLocation] = useState(false)
   const [openSheet, setOpenSheet] = useState<'none' | 'viewpoint' | 'settings'>('none')
   const [hudHeading, setHudHeading] = useState(96)
   const [hudPitch, setHudPitch] = useState(2)
@@ -100,7 +105,8 @@ export default function App() {
   // Hardware & Data Hooks
   const { viewpoint, gpsStatus, gpsError, accuracyM, startLiveGps, selectPreset } =
     useGeolocation(isPaused)
-  const { horizon, status: terrainStatus } = useTerrain(viewpoint)
+  const telephoto = Boolean(frozenShot?.isImportedPhoto && frozenShot.photoHfovDeg < 20)
+  const { horizon, status: terrainStatus } = useTerrain(viewpoint, telephoto)
   const { videoRef, status: cameraStatus, errorMsg: cameraError, startCamera, stopCamera, captureFrame } =
     useCamera({ paused: isPaused, powerSaver })
   const {
@@ -167,6 +173,7 @@ export default function App() {
   // Update starting heading when picking a Taiwan preset viewpoint
   const handleSelectPreset = useCallback(
     (preset: typeof viewpoint) => {
+      setSelectedLocation(true)
       selectPreset(preset)
       manualOffsetRef.current = { heading: 0, pitch: 0 }
       setOffsetDisplay({ heading: 0, pitch: 0 })
@@ -338,6 +345,7 @@ export default function App() {
 
   // Freeze frame & open IG Studio (pausing live camera stream immediately!)
   const handleShutter = useCallback(() => {
+    importIdRef.current++
     const stage = stageRef.current
     const cssW = stage?.clientWidth || window.innerWidth
     const cssH = stage?.clientHeight || window.innerHeight
@@ -362,6 +370,7 @@ export default function App() {
       pitchDeg: pitch,
       rollDeg: roll,
       isImportedPhoto: false,
+      alignmentHints: { headingDeg: heading, hfovDeg: photoHfovDeg },
     })
   }, [captureFrame, orientationRef])
 
@@ -377,19 +386,22 @@ export default function App() {
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0]
       if (!file) return
+      const requestId = ++importIdRef.current
       setImportError(null)
       try {
         const loaded = await loadPhotoFile(file)
+        if (requestId !== importIdRef.current) return
         const exif = loaded.exif
         const estimatedHfov = estimatePhotoHfovDeg(exif, loaded.width, loaded.height)
 
-        let startHeading = normalizeDeg(
+        let startHeading = exif?.headingDeg ?? normalizeDeg(
           orientationRef.current.heading + manualOffsetRef.current.heading,
         )
         let notice: string
 
         if (exif?.lat !== undefined && exif?.lon !== undefined) {
           const spotName = resolveNearestSpotName(exif.lat, exif.lon, peaks)
+          setSelectedLocation(false)
           selectPreset({
             id: 'photo-exif',
             name: spotName,
@@ -403,7 +415,6 @@ export default function App() {
 
           const parts = [`已讀取照片 GPS（${spotName}）`]
           if (exif.headingDeg !== undefined) {
-            startHeading = exif.headingDeg
             parts.push(`方位 ${Math.round(exif.headingDeg)}°`)
           } else {
             startHeading = 180
@@ -429,10 +440,13 @@ export default function App() {
           pitchDeg: 0,
           rollDeg: 0,
           isImportedPhoto: true,
+          hasPhotoGps: exif?.lat !== undefined && exif?.lon !== undefined,
+          alignmentHints: { headingDeg: exif?.headingDeg, hfovDeg: estimatedHfov },
           photoDateLabel: exif?.dateLabel,
           exifNotice: notice,
         })
       } catch {
+        if (requestId !== importIdRef.current) return
         setImportError('無法讀取此照片，請選擇 JPG / PNG / WebP 圖檔')
       }
     },
@@ -598,6 +612,7 @@ export default function App() {
             <button
               type="button"
               className={`glass-pill ${cameraStatus === 'active' ? 'active' : ''}`}
+              disabled={cameraStatus === 'requesting'}
               onClick={handleToggleCamera}
             >
               {cameraStatus === 'active' ? <CameraOff size={15} /> : <Camera size={15} />}
@@ -673,6 +688,10 @@ export default function App() {
           initialPitchDeg={frozenShot.pitchDeg}
           initialRollDeg={frozenShot.rollDeg}
           isImportedPhoto={frozenShot.isImportedPhoto}
+          alignmentHints={frozenShot.alignmentHints}
+          autoAlign={Boolean(frozenShot.isImportedPhoto && (
+            selectedLocation || frozenShot.hasPhotoGps || viewpoint.id === 'live-gps'
+          ))}
           photoDateLabel={frozenShot.photoDateLabel}
           exifNotice={frozenShot.exifNotice}
           terrainStatus={terrainStatus}
@@ -682,7 +701,10 @@ export default function App() {
           viewpoint={viewpoint}
           onOpenViewpoint={() => setOpenSheet('viewpoint')}
           onImportAnotherPhoto={handleTriggerPhotoImport}
-          onClose={() => setFrozenShot(null)}
+          onClose={() => {
+            importIdRef.current++
+            setFrozenShot(null)
+          }}
           onSyncOptions={(next) =>
             setOptions((prev) => ({
               ...prev,
