@@ -789,3 +789,40 @@ input[type='range'] {
     height: 46px;
   }
 }
+
+.studio-calibration {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.studio-angle {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.studio-angle input {
+  width: 100%;
+  min-width: 0;
+  font-size: 16px;
+  padding: 5px;
+  background: #080b0e;
+  border: 1px solid #33444e;
+  border-radius: 6px;
+  color: white;
+}
+
+.studio-slider {
+  display: grid;
+  grid-column: span 2;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.studio-slider input {
+  width: 100%;
+  min-width: 0;
+}

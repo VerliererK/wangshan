@@ -29,6 +29,41 @@ import type {
   Viewpoint,
 } from '../types/peak'
 
+function AngleInput({ label, value, min, max, onCommit }: {
+  label: string
+  value: number
+  min: number
+  max: number
+  onCommit: (degrees: number) => void
+}) {
+  const display = value.toFixed(1)
+  return (
+    <label className="studio-angle">
+      {label}°
+      <input
+        key={display}
+        type="number"
+        step={0.1}
+        min={min}
+        max={max}
+        defaultValue={display}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+        onBlur={(e) => {
+          const input = e.currentTarget
+          if (!Number.isFinite(input.valueAsNumber)) {
+            input.value = display
+            return
+          }
+          if (input.value === display) return
+          const next = Math.max(min, Math.min(max, Math.round(input.valueAsNumber * 10) / 10))
+          input.value = next.toFixed(1)
+          onCommit(next)
+        }}
+      />
+    </label>
+  )
+}
+
 interface FreezeStudioProps {
   photoCanvas: HTMLCanvasElement | null
   fallbackSrcSize: { width: number; height: number }
@@ -89,9 +124,8 @@ export function FreezeStudio({
   const [headingOffset, setHeadingOffset] = useState(0)
   const [pitchOffset, setPitchOffset] = useState(0)
   const [rollOffset, setRollOffset] = useState(0)
-  const [photoHfov, setPhotoHfov] = useState(() =>
-    Math.max(14, Math.min(105, Math.round(initialPhotoHfovDeg * 2) / 2)),
-  )
+  const initialFov = Math.max(14, Math.min(112, initialPhotoHfovDeg))
+  const [currentPhotoHfov, setPhotoHfov] = useState(initialFov)
   const [hiddenPeakIds, setHiddenPeakIds] = useState<Set<string>>(() => new Set())
   const [showCalibrateSliders, setShowCalibrateSliders] = useState(isImportedPhoto)
   const [frameSize, setFrameSize] = useState({ w: 320, h: 520 })
@@ -103,7 +137,6 @@ export function FreezeStudio({
   const currentHeading = normalizeDeg(initialHeadingDeg + headingOffset)
   const currentPitch = Math.max(-45, Math.min(55, initialPitchDeg + pitchOffset))
   const currentRoll = Math.max(-18, Math.min(18, initialRollDeg + rollOffset))
-  const currentPhotoHfov = Math.max(14, Math.min(105, photoHfov))
 
   const updateOption = useCallback(
     <K extends keyof DisplayOptions>(key: K, val: DisplayOptions[K]) => {
@@ -192,7 +225,7 @@ export function FreezeStudio({
 
   // Single-finger drag to micro-align, two-finger pinch to scale FOV, tap label to hide
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
-  const pinchStartRef = useRef<{ dist: number; photoHfov: number } | null>(null)
+  const pinchStartRef = useRef<{ dist: number; hfov: number } | null>(null)
   const tapCandidateRef = useRef<{
     pointerId: number
     startX: number
@@ -207,7 +240,7 @@ export function FreezeStudio({
       const pts = Array.from(pointersRef.current.values())
       pinchStartRef.current = {
         dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
-        photoHfov,
+        hfov: currentPhotoHfov,
       }
       if (tapCandidateRef.current) tapCandidateRef.current.moved = true
     } else if (pointersRef.current.size === 1) {
@@ -231,8 +264,8 @@ export function FreezeStudio({
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
       if (dist > 10 && pinchStartRef.current.dist > 10) {
         const ratio = pinchStartRef.current.dist / dist
-        const clamped = Math.max(14, Math.min(105, pinchStartRef.current.photoHfov * ratio))
-        setPhotoHfov(Math.round(clamped * 2) / 2)
+        const clamped = Math.max(14, Math.min(112, pinchStartRef.current.hfov * ratio))
+        setPhotoHfov(Math.round(clamped * 10) / 10)
       }
       return
     }
@@ -250,7 +283,7 @@ export function FreezeStudio({
         const hfov = computeCroppedHfov(currentPhotoHfov, srcW, srcH, frameSize.w, frameSize.h)
         const degPerPx = hfov / Math.max(120, frameSize.w)
         setHeadingOffset((p) => p - dx * degPerPx)
-        setPitchOffset((p) => Math.max(-40, Math.min(45, p + dy * degPerPx)))
+        setPitchOffset((p) => Math.max(-45 - initialPitchDeg, Math.min(55 - initialPitchDeg, p + dy * degPerPx)))
       }
     }
   }
@@ -325,12 +358,11 @@ export function FreezeStudio({
     }
   }
 
-  const defaultClampedHfov = Math.max(14, Math.min(105, Math.round(initialPhotoHfovDeg * 2) / 2))
   const hasAlignmentEdit =
     Math.abs(headingOffset) > 0.1 ||
     Math.abs(pitchOffset) > 0.1 ||
     Math.abs(rollOffset) > 0.1 ||
-    Math.abs(photoHfov - defaultClampedHfov) > 0.4
+    Math.abs(currentPhotoHfov - initialFov) > 0.01
 
   const canNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function'
@@ -362,7 +394,10 @@ export function FreezeStudio({
             <button
               type="button"
               className="glass-pill location-chip"
-              onClick={onOpenViewpoint}
+              onClick={() => {
+                setToast(null)
+                onOpenViewpoint()
+              }}
               title="切換拍攝地點或輸入 GPS 座標"
             >
               <MapPin size={13} color="var(--accent-teal)" style={{ flexShrink: 0 }} />
@@ -404,7 +439,7 @@ export function FreezeStudio({
                 setHeadingOffset(0)
                 setPitchOffset(0)
                 setRollOffset(0)
-                setPhotoHfov(defaultClampedHfov)
+                setPhotoHfov(initialFov)
               }}
               title="重置微調對齊"
             >
@@ -512,8 +547,8 @@ export function FreezeStudio({
         </div>
 
         {showCalibrateSliders && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 4px' }}>
-            <div className="control-strip" role="group" aria-label="焦段快速切換">
+          <div className="studio-calibration">
+            <div className="control-strip" role="group" aria-label="焦段快速切換" style={{ gridColumn: '1 / -1' }}>
               {lensPresets.map((lp) => (
                 <button
                   key={lp.label}
@@ -526,54 +561,22 @@ export function FreezeStudio({
                 </button>
               ))}
             </div>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                fontSize: 12,
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <span>鏡頭廣角 (FOV)</span>
-              <input
-                type="range"
-                min={14}
-                max={105}
-                step={0.5}
-                value={currentPhotoHfov}
-                onChange={(e) => setPhotoHfov(parseFloat(e.target.value))}
-                style={{ flex: 1, maxWidth: 220 }}
-              />
-              <span className="mono" style={{ width: 46, textAlign: 'right' }}>
-                {currentPhotoHfov.toFixed(1)}°
-              </span>
-            </div>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                fontSize: 12,
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <span>水平傾角 (Roll)</span>
-              <input
-                type="range"
-                min={-15}
-                max={15}
-                step={0.2}
-                value={rollOffset}
-                onChange={(e) => setRollOffset(parseFloat(e.target.value))}
-                style={{ flex: 1, maxWidth: 220 }}
-              />
-              <span className="mono" style={{ width: 46, textAlign: 'right' }}>
-                {currentRoll > 0 ? `+${currentRoll.toFixed(1)}` : currentRoll.toFixed(1)}°
-              </span>
-            </div>
+            <AngleInput label="方位" value={currentHeading} min={0} max={360}
+              onCommit={(v) => setHeadingOffset(v - initialHeadingDeg)} />
+            <AngleInput label="仰角" value={currentPitch} min={-45} max={55}
+              onCommit={(v) => setPitchOffset(v - initialPitchDeg)} />
+            <AngleInput label="視角" value={currentPhotoHfov} min={14} max={112}
+              onCommit={setPhotoHfov} />
+            <AngleInput label="水平" value={currentRoll} min={-18} max={18}
+              onCommit={(v) => setRollOffset(v - initialRollDeg)} />
+            <label className="studio-slider">視角
+              <input type="range" aria-label="鏡頭廣角 (FOV)" min={14} max={112} step={0.1}
+                value={currentPhotoHfov} onChange={(e) => setPhotoHfov(e.target.valueAsNumber)} />
+            </label>
+            <label className="studio-slider">水平
+              <input type="range" aria-label="水平傾角 (Roll)" min={-18} max={18} step={0.1}
+                value={currentRoll} onChange={(e) => setRollOffset(e.target.valueAsNumber - initialRollDeg)} />
+            </label>
           </div>
         )}
 

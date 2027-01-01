@@ -24,7 +24,7 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
   })
 
   const workerRef = useRef<Worker | null>(null)
-  const lastQueryRef = useRef<{ lat: number; lon: number; ele: number } | null>(null)
+  const lastQueryRef = useRef<Viewpoint | null>(null)
   const reqIdRef = useRef(0)
 
   useEffect(() => {
@@ -67,6 +67,7 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
     }
 
     return () => {
+      lastQueryRef.current = null
       worker.terminate()
       workerRef.current = null
     }
@@ -76,21 +77,20 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
     if (!viewpoint || !workerRef.current) return
 
     const prev = lastQueryRef.current
-    if (prev) {
+    if (prev && prev.id === viewpoint.id && prev.isLiveGps === viewpoint.isLiveGps) {
       const movedM = geoOffsetM(prev.lat, prev.lon, viewpoint.lat, viewpoint.lon).dist
       const altDiff = Math.abs(prev.ele - viewpoint.ele)
-      if (movedM < RECOMPUTE_DISTANCE_M && altDiff < 6) {
-        return
-      }
+      // Only continuous GPS updates need jitter suppression. Nearby photos can
+      // have very different foreground silhouettes.
+      const reuse = viewpoint.id === 'live-gps'
+        ? movedM < RECOMPUTE_DISTANCE_M && altDiff < 6
+        : movedM === 0 && altDiff === 0
+      if (reuse) return
     }
 
-    lastQueryRef.current = {
-      lat: viewpoint.lat,
-      lon: viewpoint.lon,
-      ele: viewpoint.ele,
-    }
+    lastQueryRef.current = viewpoint
     const nextId = ++reqIdRef.current
-    setState((s) => ({ ...s, status: 'loading' }))
+    setState({ horizon: null, tilesLoaded: 0, status: 'loading' })
     workerRef.current.postMessage({
       requestId: nextId,
       lat: viewpoint.lat,

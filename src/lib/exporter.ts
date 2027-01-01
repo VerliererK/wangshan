@@ -1,5 +1,5 @@
-import { renderPeakScene } from './renderer'
-import type { CameraProjection } from './renderer'
+import { renderPeakScene } from './renderer.ts'
+import type { CameraProjection } from './renderer.ts'
 import type {
   AspectRatioKey,
   DisplayOptions,
@@ -81,10 +81,11 @@ export function resolveExportDimensions(
   const safeW = srcW > 0 ? srcW : 1080
   const safeH = srcH > 0 ? srcH : 1920
   const maxEdge = 1920
-  const scale = Math.min(1, maxEdge / Math.max(safeW, safeH))
+  // A single scale keeps small originals uncropped, even below 720px.
+  const scale = Math.min(maxEdge / Math.max(safeW, safeH), Math.max(1, 720 / Math.min(safeW, safeH)))
   return {
-    width: Math.max(720, Math.round(safeW * scale)),
-    height: Math.max(720, Math.round(safeH * scale)),
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
   }
 }
 
