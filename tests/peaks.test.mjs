@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { TAIWAN_PRESETS } from '../src/data/presets.ts'
+import { computePeakCandidates } from '../src/lib/geo.ts'
 
 const { peaks, count } = JSON.parse(readFileSync(new URL('../public/data/peaks-tw.json', import.meta.url)))
+
+test('both nearby Daba summits get label space before the distant Xueshan range', () => {
+  const viewpoint = TAIWAN_PRESETS.find(p => p.id === 'zhongba-trail')
+  const peaksInFrame = peaks.filter(p => ['大霸尖山', '小霸尖山', '雪山主峰'].includes(p.n))
+  const candidates = computePeakCandidates(peaksInFrame, viewpoint, 80, null)
+  assert.deepEqual(candidates.map(c => c.peak.n), ['大霸尖山', '小霸尖山', '雪山主峰'])
+})
 
 test('the published dataset retains distinct OSM nodes for all tagged summits', () => {
   assert.equal(peaks.length, count)

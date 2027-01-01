@@ -166,7 +166,7 @@ export function computePeakCandidates(
     const tagBonus = peak.t === 'b' ? 5000 : peak.t === 'x' ? 2800 : 0
     const promBonus = (peak.p ?? 0) * 1.4
     const distDecay = 1 / (1 + dist / 18000)
-    const nearBonus = !occluded && dist < 3000 ? 2200 * (1 - dist / 3000) : 0
+    const nearBonus = !occluded && dist < 3800 ? 4200 * (1 - dist / 3800) : 0
     const score =
       tagBonus + peak.e * 0.85 + promBonus + 650 * distDecay + nearBonus - (occluded ? 2600 : 0)
 
