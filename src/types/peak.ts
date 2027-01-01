@@ -35,6 +35,8 @@ export interface Viewpoint {
   ele: number
   /** Suggested starting compass heading in degrees (0-360) for preset demo */
   defaultHeading?: number
+  /** Suggested starting pitch angle in degrees for steep presets */
+  defaultPitch?: number
   isLiveGps?: boolean
 }
 

@@ -56,10 +56,12 @@ function parseElevation(raw) {
 function canonicalPeakName(raw) {
   const s = String(raw || '')
     .trim()
+    .replace(/（[^）]*）|\([^)]*\)/g, '')
     .replace(/\s+/g, '')
     .replace(/臺/g, '台')
   const aliases = {
     玉山: '玉山主峰',
+    玉山前山: '玉山前峰',
     雪山: '雪山主峰',
     合歡山: '合歡山主峰',
     合歡主峰: '合歡山主峰',
@@ -71,11 +73,27 @@ function canonicalPeakName(raw) {
     奇萊北峰: '奇萊主山北峰',
     奇萊主峰: '奇萊主山',
     奇萊山: '奇萊主山',
+    奇萊主山南峰: '奇萊南峰',
+    南湖東峰: '南湖大山東峰',
+    南湖南峰: '南湖大山南峰',
+    能高主峰: '能高山',
+    能高山主峰: '能高山',
+    能高南峰: '能高山南峰',
+    能高山北峰: '南華山',
+    能高北峰: '南華山',
     中央尖: '中央尖山',
     大武山: '北大武山',
     七星山: '七星山主峰',
     大霸尖: '大霸尖山',
     品田: '品田山',
+    小劍山: '劍山',
+    火山: '萬東山西峰',
+    盆駒山: '駒盆山',
+    甘藷峰: '甘薯峰',
+    大關山: '塔關山',
+    柏南山: '馬西山',
+    白狗大山: '白姑大山',
+    小南山: '東小南山',
   }
   return aliases[s] || s
 }
@@ -123,7 +141,7 @@ async function main() {
       OUT_PATH,
       JSON.stringify({
         version: new Date().toISOString().slice(0, 10),
-        source: 'curated-taiwan-baiyue-xiaobaiyue-3000',
+        source: 'curated-official-taiwan-baiyue-xiaobaiyue-3000',
         count: curated.length,
         peaks: curated,
       }),
@@ -158,7 +176,12 @@ async function main() {
 
   // Step 1: Snap curated 百岳 / 小百岳 / 3000m+ peaks to exact surveyed OSM coordinates!
   let snappedCount = 0
+  let baiyueSnapped = 0
+  let xiaoSnapped = 0
+  const unsnappedBaiyue = []
+  const unsnappedXiao = []
   const matchedOsmIds = new Set()
+
   const merged = curated.map((item) => {
     const copy = { ...item }
     const canon = canonicalPeakName(copy.n)
@@ -167,10 +190,23 @@ async function main() {
     let best = null
     for (const o of candidates) {
       const dist = haversineM(copy.la, copy.lo, o.lat, o.lon)
-      const eleOk = o.ele === null || Math.abs(copy.e - o.ele) <= 130
+      const eleOk = o.ele === null || Math.abs(copy.e - o.ele) <= 150
       if (dist < 15000 && eleOk) {
         if (!best || dist < best.dist) {
           best = { o, dist }
+        }
+      }
+    }
+
+    // Fallback: closest OSM peak within 700m and ±60m elevation (handles minor alternate names)
+    if (!best) {
+      for (const o of osmPeaks) {
+        if (matchedOsmIds.has(o.osmId)) continue
+        const dist = haversineM(copy.la, copy.lo, o.lat, o.lon)
+        if (dist < 700 && (o.ele === null || Math.abs(copy.e - o.ele) <= 60)) {
+          if (!best || dist < best.dist) {
+            best = { o, dist }
+          }
         }
       }
     }
@@ -180,9 +216,17 @@ async function main() {
       copy.lo = best.o.lon
       matchedOsmIds.add(best.o.osmId)
       snappedCount++
+      if (copy.t === 'b') baiyueSnapped++
+      if (copy.t === 'x') xiaoSnapped++
+    } else {
+      if (copy.t === 'b') unsnappedBaiyue.push(copy.n)
+      if (copy.t === 'x') unsnappedXiao.push(copy.n)
     }
     return copy
   })
+
+  console.log(`Audit: Baiyue snapped ${baiyueSnapped}/100${unsnappedBaiyue.length ? ` (unmatched: ${unsnappedBaiyue.join(', ')})` : ''}`)
+  console.log(`Audit: Xiaobaiyue snapped ${xiaoSnapped}/100${unsnappedXiao.length ? ` (unmatched: ${unsnappedXiao.join(', ')})` : ''}`)
 
   // Step 2: Spatial bucket index (0.02 deg ~ 2.2km) for fast O(1) dedup of remaining OSM peaks
   const buckets = new Map()

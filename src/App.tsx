@@ -141,7 +141,7 @@ export default function App() {
       manualOffsetRef.current = { heading: 0, pitch: 0 }
       setOffsetDisplay({ heading: 0, pitch: 0 })
       if (typeof preset.defaultHeading === 'number') {
-        setManualBaseHeading(preset.defaultHeading, 2)
+        setManualBaseHeading(preset.defaultHeading, preset.defaultPitch ?? 2)
       }
       renderRevRef.current++
     },
