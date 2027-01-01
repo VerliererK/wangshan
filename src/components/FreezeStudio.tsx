@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft,
+  ChevronLeft,
+  ChevronDown,
+  Crop,
+  Layers,
+  Ellipsis,
+  ScanLine,
   Check,
   Download,
   Eye,
   ImagePlus,
-  MapPin,
   Mountain,
   RotateCcw,
   Share2,
@@ -150,7 +154,9 @@ export function FreezeStudio({
   const initialFov = Math.max(MIN_PHOTO_FOV, Math.min(MAX_PHOTO_FOV, initialPhotoHfovDeg))
   const [currentPhotoHfov, setPhotoHfov] = useState(initialFov)
   const [hiddenPeakIds, setHiddenPeakIds] = useState<Set<string>>(() => new Set())
-  const [showCalibrateSliders, setShowCalibrateSliders] = useState(isImportedPhoto)
+  const [panel, setPanel] = useState<'比例' | '樣式' | '對齊' | '更多' | null>(null)
+  const [showCalibrateSliders, setShowCalibrateSliders] = useState(false)
+  const [matched, setMatched] = useState<Viewpoint | null>(null)
   const [frameSize, setFrameSize] = useState({ w: 320, h: 520 })
   const [exporting, setExporting] = useState(false)
   const [toast, setToast] = useState<string | null>(exifNotice)
@@ -173,9 +179,8 @@ export function FreezeStudio({
     setRollOffset(result.rollDeg - initialRollDeg)
     setPhotoHfov(result.hfovDeg)
     setForeground(visibleBands ? { viewpoint, bands: visibleBands } : null)
-    setToast(visibleBands
-      ? '已自動對齊近景 · 重置可恢復遠景'
-      : '已自動對齊 · 可拖曳或調整角度')
+    setMatched(viewpoint)
+    setToast(null)
   }, [initialHeadingDeg, initialPitchDeg, initialRollDeg, viewpoint])
 
   const alignment = usePhotoAlignment({
@@ -321,6 +326,7 @@ export function FreezeStudio({
       if (dist > 10 && pinchStartRef.current.dist > 10) {
         const ratio = pinchStartRef.current.dist / dist
         const clamped = Math.max(MIN_PHOTO_FOV, Math.min(MAX_PHOTO_FOV, pinchStartRef.current.hfov * ratio))
+        setMatched(null)
         setPhotoHfov(Math.round(clamped * 10) / 10)
       }
       return
@@ -338,6 +344,7 @@ export function FreezeStudio({
       if (!tap || tap.moved) {
         const hfov = computeCroppedHfov(currentPhotoHfov, srcW, srcH, frameSize.w, frameSize.h)
         const degPerPx = hfov / Math.max(120, frameSize.w)
+        setMatched(null)
         setHeadingOffset((p) => p - dx * degPerPx)
         setPitchOffset((p) => Math.max(-45 - initialPitchDeg, Math.min(55 - initialPitchDeg, p + dy * degPerPx)))
       }
@@ -424,11 +431,21 @@ export function FreezeStudio({
   const canNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
-  const angles = `方位 ${Math.round(currentHeading)}° · 仰角 ${currentPitch >= 0 ? '+' : ''}${currentPitch.toFixed(1)}° · 視角 ${currentPhotoHfov.toFixed(1)}°`
-  let hintText = toast ?? `${angles} · ${visibleBands ? '已對齊近景' : '拖曳微調'}`
-  if (terrainStatus === 'fallback' && photoCanvas && !toast) hintText = '請手動微調 · ' + angles
-  if (terrainStatus === 'loading') hintText = '正在載入此座標的地形稜線…'
-  if (alignment.running) hintText = '正在比對照片與地形稜線…'
+  const aligned = matched === viewpoint
+  const status = aligned ? (visibleBands ? '已對齊近景' : '已自動對齊') : '拖曳照片可微調山名位置'
+  const hintText = alignment.running ? '正在比對照片與稜線…'
+    : terrainStatus === 'loading' ? '正在載入地形…'
+    : toast ?? status
+  const tools = [
+    { title: '比例', icon: Crop, value: aspect === 'original' ? '原始' : aspect },
+    { title: '樣式', icon: Layers, value: options.style === 'capsule' ? '膠囊風' : '極簡海報' },
+    { title: '對齊', icon: ScanLine, value: aligned ? '自動' : hasAlignmentEdit ? '手動' : '微調' },
+  ] as const
+
+  function closePanel() {
+    setPanel(null)
+    setShowCalibrateSliders(false)
+  }
 
   const lensPresets = [
     { label: '超廣', fov: 88 },
@@ -439,74 +456,21 @@ export function FreezeStudio({
   ]
 
   return (
-    <section className="studio-overlay" aria-label="IG 質感出圖編輯器">
+    <section className="studio-overlay" aria-label="照片編輯器">
       <header className="studio-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-          <button type="button" className="glass-pill" onClick={onClose} style={{ flexShrink: 0 }}>
-            <ArrowLeft size={15} />
-            返回
-          </button>
-
-          {onOpenViewpoint && (
-            <button
-              type="button"
-              className="glass-pill location-chip"
-              onClick={() => {
-                setToast(null)
-                onOpenViewpoint()
-              }}
-              title="切換拍攝地點或輸入 GPS 座標"
-            >
-              <MapPin size={13} color="var(--accent-teal)" style={{ flexShrink: 0 }} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {spotName}
-              </span>
-            </button>
-          )}
-        </div>
-
-        <div className="studio-header-actions">
-          {isImportedPhoto && onImportAnotherPhoto && (
-            <button
-              type="button"
-              className="glass-pill"
-              onClick={onImportAnotherPhoto}
-              title="載入其他照片"
-              aria-label="換照片"
-            >
-              <ImagePlus size={14} />
-              <span>換照片</span>
-            </button>
-          )}
-          {hiddenPeakIds.size > 0 && (
-            <button
-              type="button"
-              className="glass-pill"
-              onClick={() => setHiddenPeakIds(new Set())}
-              title="顯示所有已隱藏山頭"
-            >
-              <Eye size={14} />
-              還原 {hiddenPeakIds.size}
-            </button>
-          )}
-          {hasAlignmentEdit && (
-            <button
-              type="button"
-              className="glass-pill"
-              onClick={() => {
-                alignment.cancel()
-                setHeadingOffset(0)
-                setPitchOffset(0)
-                setRollOffset(0)
-                setPhotoHfov(initialFov)
-                setForeground(null)
-                setToast('已重置對齊')
-              }}
-              title="重置微調對齊"
-              aria-label="重置"
-            >
-              <RotateCcw size={14} />
-              <span>重置</span>
+        <button type="button" onClick={onClose}><ChevronLeft size={19} />返回</button>
+        <button type="button" className="studio-location" onClick={() => {
+          closePanel()
+          setToast(null)
+          onOpenViewpoint?.()
+        }} title="切換拍攝地點或輸入 GPS 座標">
+          <span>{spotName}</span><ChevronDown size={15} />
+        </button>
+        <div className="studio-more">
+          {((isImportedPhoto && onImportAnotherPhoto) || hiddenPeakIds.size > 0 || hasAlignmentEdit) && (
+            <button type="button" aria-label="更多" aria-expanded={panel === '更多'}
+              onClick={() => panel === '更多' ? closePanel() : setPanel('更多')}>
+              <Ellipsis size={23} />
             </button>
           )}
         </div>
@@ -537,9 +501,104 @@ export function FreezeStudio({
               {onRetryData && <button type="button" className="calibration-reset" onClick={onRetryData}>重試</button>}
             </div>
           )}
-          <div className="studio-hint-text">{hintText}</div>
+          <div className={aligned && hintText === status ? 'studio-success' : ''}>
+            {aligned && hintText === status && <Check size={15} />}{hintText}
+          </div>
         </div>
-        {/* Aspect Ratio Strip */}
+        {!panel ? (
+          <div className="studio-home">
+            <div className="studio-tools">
+              {tools.map(({ title, value, icon: Icon }) => (
+                <button key={title} type="button" onClick={() => setPanel(title)}>
+                  <Icon size={20} strokeWidth={1.7} />
+                  <span>{title}</span>
+                  <small>{value}</small>
+                </button>
+              ))}
+            </div>
+        <div className="studio-actions">
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={exporting || peaksLoading || alignment.running}
+            onClick={handleExport}
+          >
+            {peaksLoading ? '正在載入山頭…' : exporting ? (
+              <>
+                <Check size={17} />
+                正在合成高清圖…
+              </>
+            ) : canNativeShare ? (
+              <>
+                <Share2 size={17} />
+                分享 / 儲存高清圖
+              </>
+            ) : (
+              <>
+                <Download size={17} />
+                下載高清圖
+              </>
+            )}
+          </button>
+        </div>
+          </div>
+        ) : (
+          <section className="studio-panel" aria-label={panel}>
+            <div className="studio-panel-top">
+              <strong>{panel}</strong>
+              <button type="button" onClick={closePanel}>完成</button>
+            </div>
+            <div className="studio-panel-body">
+            {panel === '更多' && (
+        <div className="studio-menu">
+          {isImportedPhoto && onImportAnotherPhoto && (
+            <button
+              type="button"
+              className="studio-row"
+              onClick={() => { closePanel(); onImportAnotherPhoto() }}
+              title="載入其他照片"
+              aria-label="換照片"
+            >
+              <ImagePlus size={14} />
+              <span>換照片</span>
+            </button>
+          )}
+          {hiddenPeakIds.size > 0 && (
+            <button
+              type="button"
+              className="studio-row"
+              onClick={() => { closePanel(); setHiddenPeakIds(new Set()) }}
+              title="顯示所有已隱藏山頭"
+            >
+              <Eye size={14} />
+              還原隱藏的山名（{hiddenPeakIds.size}）
+            </button>
+          )}
+          {hasAlignmentEdit && (
+            <button
+              type="button"
+              className="studio-row"
+              onClick={() => {
+                closePanel()
+                setMatched(null)
+                alignment.cancel()
+                setHeadingOffset(0)
+                setPitchOffset(0)
+                setRollOffset(0)
+                setPhotoHfov(initialFov)
+                setForeground(null)
+                setToast('已重置對齊')
+              }}
+              title="重置微調對齊"
+              aria-label="重置"
+            >
+              <RotateCcw size={14} />
+              <span>重置對齊</span>
+            </button>
+          )}
+        </div>
+            )}
+            {panel === '比例' && (
         <div className="control-strip" role="group" aria-label="輸出比例">
           {ASPECT_PRESETS.map((preset) => (
             <button
@@ -554,20 +613,9 @@ export function FreezeStudio({
           ))}
         </div>
 
-        {/* Style & Clean Layer Toggle Strip */}
+            )}
+            {panel === '樣式' && (
         <div className="control-strip" role="group" aria-label="風格與圖層">
-          {photoCanvas && (
-            <button
-              type="button"
-              className="chip-btn"
-              disabled={!horizon || alignment.running}
-              onClick={alignment.start}
-              title="依拍攝位置重新比對原始照片稜線"
-            >
-              <WandSparkles size={13} />
-              自動對齊
-            </button>
-          )}
           <button
             type="button"
             className={`chip-btn ${options.style === 'capsule' ? 'teal-active' : ''}`}
@@ -620,19 +668,36 @@ export function FreezeStudio({
           >
             極簡落款
           </button>
+        </div>
+            )}
+            {panel === '對齊' && (
+              <>
+                <div className="control-strip">
+          {photoCanvas && (
+            <button
+              type="button"
+              className="chip-btn"
+              disabled={!horizon || alignment.running}
+              onClick={alignment.start}
+              title="依拍攝位置重新比對原始照片稜線"
+            >
+              <WandSparkles size={13} />
+              自動對齊
+            </button>
+          )}
           <button
             type="button"
             className={`chip-btn ${showCalibrateSliders ? 'teal-active' : ''}`}
             onClick={() => setShowCalibrateSliders((v) => !v)}
           >
             <SlidersHorizontal size={13} />
-            視角／水平
+            進階校正
           </button>
         </div>
 
         {showCalibrateSliders && (
           <div className="studio-calibration"
-            onFocusCapture={alignment.cancel} onPointerDownCapture={alignment.cancel}>
+            onChangeCapture={() => setMatched(null)} onFocusCapture={alignment.cancel} onPointerDownCapture={alignment.cancel}>
             <div className="control-strip" role="group" aria-label="焦段快速切換" style={{ gridColumn: '1 / -1' }}>
               {lensPresets.map((lp) => (
                 <button
@@ -640,7 +705,7 @@ export function FreezeStudio({
                   type="button"
                   className={`chip-btn ${Math.abs(currentPhotoHfov - lp.fov) <= 4 ? 'teal-active' : ''}`}
                   style={{ padding: '4px 9px', fontSize: 11.5 }}
-                  onClick={() => setPhotoHfov(lp.fov)}
+                  onClick={() => { setMatched(null); setPhotoHfov(lp.fov) }}
                 >
                   {lp.label} <span className="mono">{lp.fov}°</span>
                 </button>
@@ -665,31 +730,11 @@ export function FreezeStudio({
           </div>
         )}
 
-        <div className="studio-actions">
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={exporting || peaksLoading}
-            onClick={handleExport}
-          >
-            {peaksLoading ? '正在載入山頭…' : exporting ? (
-              <>
-                <Check size={17} />
-                正在合成高清圖…
-              </>
-            ) : canNativeShare ? (
-              <>
-                <Share2 size={17} />
-                分享 / 儲存高清圖
-              </>
-            ) : (
-              <>
-                <Download size={17} />
-                下載高清無雜訊圖檔
               </>
             )}
-          </button>
-        </div>
+            </div>
+          </section>
+        )}
       </div>
     </section>
   )
