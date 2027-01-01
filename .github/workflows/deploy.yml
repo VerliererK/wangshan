@@ -30,7 +30,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Refresh all-Taiwan OSM peaks dataset (with curated fallback)
+      - name: Refresh all-Taiwan OSM peaks dataset (keep checked-in snapshot on failure)
         run: npm run data:peaks || true
 
       - name: Build production PWA

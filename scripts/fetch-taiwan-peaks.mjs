@@ -4,7 +4,7 @@
  * snaps curated 百岳 / 小百岳 coordinates to exact surveyed OSM peak coordinates,
  * and writes compact public/data/peaks-tw.json.
  *
- * Usage: npm run data:peaks
+ * Usage: npm run data:peaks [-- /path/to/overpass.json]
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -22,10 +22,12 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass.kumi.systems/api/interpreter',
 ]
 
-// Bounding box covering Taiwan main island + Penghu + Green Island + Orchid Island
+// Bounding box covering Taiwan, Penghu, Green Island, Orchid Island, Kinmen and Nangan
 const QUERY = `[out:json][timeout:60];
 (
   node["natural"="peak"]["name"](21.85,119.35,25.35,122.05);
+  node["natural"="peak"]["name"](24.38,118.28,24.53,118.48);
+  node["natural"="peak"]["name"](26.12,119.90,26.19,119.99);
 );
 out body;`
 
@@ -98,6 +100,32 @@ function canonicalPeakName(raw) {
   return aliases[s] || s
 }
 
+// Distinguish survey markers from summits and resolve local names without
+// silently moving a curated peak to a differently named neighbour.
+const surveyedNames = {
+  b54: '志佳陽大山基點',
+  b68: '無雙山基點峰',
+  x12: '汐止大尖山',
+  x19: '鳶山',
+  x63: '大凍山',
+  x69: '廍亭山',
+  x75: '大社觀音山',
+  e16: '無耳茶壺山',
+  e17: '半屏山',
+}
+
+// OSM elevations differ from the MOI 2025 post by > 100 m at these nodes.
+// Omit until the position/elevation can be corroborated.
+const disputedNodes = new Set([
+  8862646898, 8862669328, 4381291442, 10633171176, 11218903706, 10197315834, 1640313648,
+])
+
+function validResponse(data) {
+  return !data.remark && Array.isArray(data.elements) && data.elements.length >= 4000 &&
+    data.elements.every(el => el.type === 'node' && el.tags?.natural === 'peak' &&
+      Number.isFinite(el.lat) && Number.isFinite(el.lon))
+}
+
 async function fetchOverpass() {
   for (const endpoint of OVERPASS_ENDPOINTS) {
     try {
@@ -120,9 +148,9 @@ async function fetchOverpass() {
         continue
       }
       const data = await res.json()
-      if (Array.isArray(data?.elements) && data.elements.length > 500) {
+      if (validResponse(data)) {
         console.log(`Fetched ${data.elements.length} OSM peak nodes from ${endpoint}`)
-        return data.elements
+        return data
       }
     } catch (err) {
       console.warn(`Overpass fetch failed (${endpoint}):`, err.message)
@@ -133,27 +161,17 @@ async function fetchOverpass() {
 
 async function main() {
   const curated = JSON.parse(fs.readFileSync(CURATED_PATH, 'utf8'))
-  const elements = await fetchOverpass()
-
-  if (!elements) {
-    console.warn('Could not fetch live OSM peaks; keeping curated Taiwan dataset.')
-    fs.writeFileSync(
-      OUT_PATH,
-      JSON.stringify({
-        version: new Date().toISOString().slice(0, 10),
-        source: 'curated-official-taiwan-baiyue-xiaobaiyue-3000',
-        count: curated.length,
-        peaks: curated,
-      }),
-    )
-    return
+  const response = process.argv[2]
+    ? JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+    : await fetchOverpass()
+  if (!response || !validResponse(response)) {
+    throw new Error('Incomplete OSM response; preserving last verified dataset')
   }
 
-  // Parse valid OSM peaks first
   const osmPeaks = []
   const osmByCanon = new Map()
-  for (const el of elements) {
-    if (el.type !== 'node' || !el.tags) continue
+  for (const el of response.elements) {
+    if (disputedNodes.has(el.id)) continue
     const name = (el.tags['name:zh-Hant'] || el.tags['name:zh'] || el.tags.name || '').trim()
     if (!name || name.length > 16) continue
     const ele = parseElevation(el.tags.ele)
@@ -184,29 +202,17 @@ async function main() {
 
   const merged = curated.map((item) => {
     const copy = { ...item }
-    const canon = canonicalPeakName(copy.n)
+    const canon = canonicalPeakName(surveyedNames[copy.id] ?? copy.n)
     const candidates = osmByCanon.get(canon) || []
 
     let best = null
     for (const o of candidates) {
+      if (matchedOsmIds.has(o.osmId)) continue
       const dist = haversineM(copy.la, copy.lo, o.lat, o.lon)
       const eleOk = o.ele === null || Math.abs(copy.e - o.ele) <= 150
-      if (dist < 15000 && eleOk) {
+      if (dist < (o.ele === null ? 1000 : 15000) && eleOk) {
         if (!best || dist < best.dist) {
           best = { o, dist }
-        }
-      }
-    }
-
-    // Fallback: closest OSM peak within 700m and ±60m elevation (handles minor alternate names)
-    if (!best) {
-      for (const o of osmPeaks) {
-        if (matchedOsmIds.has(o.osmId)) continue
-        const dist = haversineM(copy.la, copy.lo, o.lat, o.lon)
-        if (dist < 700 && (o.ele === null || Math.abs(copy.e - o.ele) <= 60)) {
-          if (!best || dist < best.dist) {
-            best = { o, dist }
-          }
         }
       }
     }
@@ -214,6 +220,7 @@ async function main() {
     if (best) {
       copy.la = best.o.lat
       copy.lo = best.o.lon
+      copy.osmId = best.o.osmId
       matchedOsmIds.add(best.o.osmId)
       snappedCount++
       if (copy.t === 'b') baiyueSnapped++
@@ -227,6 +234,10 @@ async function main() {
 
   console.log(`Audit: Baiyue snapped ${baiyueSnapped}/100${unsnappedBaiyue.length ? ` (unmatched: ${unsnappedBaiyue.join(', ')})` : ''}`)
   console.log(`Audit: Xiaobaiyue snapped ${xiaoSnapped}/100${unsnappedXiao.length ? ` (unmatched: ${unsnappedXiao.join(', ')})` : ''}`)
+
+  if (unsnappedBaiyue.length || unsnappedXiao.length) {
+    throw new Error("Missing tagged summits; review names before replacing the verified dataset")
+  }
 
   // Step 2: Spatial bucket index (0.02 deg ~ 2.2km) for fast O(1) dedup of remaining OSM peaks
   const buckets = new Map()
@@ -285,8 +296,8 @@ async function main() {
   fs.writeFileSync(
     OUT_PATH,
     JSON.stringify({
-      version: new Date().toISOString().slice(0, 10),
-      source: 'osm-overpass+curated-taiwan',
+      version: (response.osm3s?.timestamp_osm_base ?? new Date().toISOString()).slice(0, 10),
+      source: '© OpenStreetMap contributors (ODbL) + curated-taiwan',
       count: merged.length,
       peaks: merged,
     }),

@@ -2,6 +2,8 @@ export type PeakTag = 'b' | 'x' // 'b' = 百岳, 'x' = 小百岳
 
 export interface PeakRecord {
   id: string
+  /** Source node for curated summits snapped to OpenStreetMap */
+  osmId?: number
   /** Traditional Chinese peak name */
   n: string
   /** Elevation in meters */

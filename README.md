@@ -23,7 +23,7 @@
 ## 台灣山頭資料庫
 
 * 內建台灣 **百岳（100 座）**、**小百岳（100 座）** 與 3000 公尺級主要山峰優先權重，並附帶 OpenStreetMap Overpass 腳本（`npm run data:peaks`），於 GitHub Actions 部署時自動合併全台灣 `natural=peak` 山頭資料（約 4,000+ 座）。
-* 內建 6 個台灣熱門山頂模擬展望（合歡山主峰、松雪樓、玉山主峰、阿里山小笠原山、七星山主峰、象山），在室內或電腦瀏覽器也能直接測試。
+* 內建 8 個台灣熱門展望點（合歡山主峰、松雪樓、玉山主峰、玉山北峰、中霸坪步道、阿里山小笠原山、七星山主峰、象山），在室內或電腦瀏覽器也能直接測試。
 
 ## 本地開發
 
@@ -38,13 +38,15 @@ npm run dev
 npm run data:peaks
 ```
 
+也可用 `npm run data:peaks -- /path/to/overpass.json` 重播 Overpass 查詢結果。比對依山名、別名、距離與高度篩選，保留基點與主峰的區別。查詢不完整或百岳、小百岳有缺漏時，腳本會失敗，部署沿用已核對的資料。
+
 > 手機測試相機與羅盤功能必須透過 HTTPS（可直接開啟 GitHub Pages 網址，或在本地使用 `cloudflared tunnel --url http://localhost:5173`）。
 
 ## 授權與資料致謝
 
 * 程式碼採 **MIT License** 開源。
 * 高程圖磚：[AWS Open Data Terrain Tiles (Terrarium)](https://registry.opendata.aws/terrain-tiles/)
-* 山頭資料：OpenStreetMap contributors（ODbL）、台灣百岳／小百岳公開資料集
+* 山頭資料由 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) 與台灣百岳／小百岳名錄合併。衍生資料庫 `public/data/peaks-tw.json` 依 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。百岳與小百岳的 `osmId` 為對應節點，其他 OSM 山峰的 `id` 以 `o` 開頭。
 
 ### 近景地形與照片校準
 
