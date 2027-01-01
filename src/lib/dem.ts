@@ -21,13 +21,26 @@ export const DEM_BANDS: DemBandSpec[] = [
   { zoom: 9, minDistM: 45000, maxDistM: 120000, stepM: 1100, dtmStepM: 200 },
 ]
 
-/**
- * Logarithmic distance shells (km) for monotonic cumulative line-of-sight occlusion.
- * Eliminates intra-band blind spots and discontinuous horizonDistKm interpolation bugs.
- */
-export const OCCLUSION_SHELL_KM = Array.from({ length: 142 }, (_, i) =>
-  0.12 * 1.05 ** i,
-)
+/** Cumulative line-of-sight distances, always strictly increasing. */
+function occlusionRadiiKm() {
+  const radii: number[] = []
+  for (let d = 120; d < 9000; d *= 1.05) radii.push(d / 1000)
+  // At long range, 5% steps can miss several km of blocking terrain ahead
+  // of a summit. Use ~1% steps snapped to samples we already trace.
+  let last = 0
+  for (const { minDistM, maxDistM, dtmStepM } of DEM_BANDS) {
+    if (minDistM < 9000) continue
+    for (let d = minDistM; d <= maxDistM; d += dtmStepM) {
+      if (d - last >= d * 0.01 || d === maxDistM) {
+        radii.push(d / 1000)
+        last = d
+      }
+    }
+  }
+  return radii
+}
+
+export const OCCLUSION_SHELL_KM = occlusionRadiiKm()
 
 export function terrariumTileUrl(z: number, x: number, y: number): string {
   return `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`

@@ -6,7 +6,7 @@ import { tileIds } from '../src/data/dtm/tiles.ts'
 import { TAIWAN_PRESETS } from '../src/data/presets.ts'
 import { dtmPixel, intersectsDtmVoid, loadTaiwanTerrain, projectDtmRay } from '../src/lib/taiwanTerrain.ts'
 import { computePeakCandidates, EARTH_RADIUS_M, isPeakOccluded, sampleHorizonBand } from '../src/lib/geo.ts'
-import { latLonToTileFloat } from '../src/lib/dem.ts'
+import { latLonToTileFloat, OCCLUSION_SHELL_KM } from '../src/lib/dem.ts'
 
 const base = new URL('../public/dtm/2025/', import.meta.url)
 const peaks = JSON.parse(readFileSync(new URL('../public/data/peaks-tw.json', import.meta.url))).peaks
@@ -98,6 +98,14 @@ test('missing, corrupt and cancelled tiles never become zero elevation', async t
 })
 
 test('near and far shells cannot use the summit itself or terrain behind it', () => {
+  assert.equal(OCCLUSION_SHELL_KM[0], 0.12)
+  assert.equal(OCCLUSION_SHELL_KM.at(-1), 120)
+  for (let i = 1; i < OCCLUSION_SHELL_KM.length; i++) {
+    const previous = OCCLUSION_SHELL_KM[i - 1]
+    const current = OCCLUSION_SHELL_KM[i]
+    assert.ok(current > previous)
+    if (previous >= 9) assert.ok(current - previous <= 0.01 * current + 0.2)
+  }
   const h = {
     stepDeg: 180,
     occlusionShellRadiiKm: [0.14, 0.24, 1, 19.3, 20],
@@ -135,11 +143,11 @@ test('worker traces near spires, distant blockers and monotonic shells on real t
   })
   await import('../src/workers/terrain.worker.ts')
   for (const [id, visible, hidden] of [
-    ['songxuelou', ['合歡尖山', '合歡東峰', '合歡山主峰'], ['合歡山北峰', '合歡西峰']],
-    ['qixingshan', ['七星山東峰', '大屯山'], []],
-    ['xiangshan', ['拇指山'], []],
-    ['ogasawara', ['大塔山'], []],
-    ['yushan-main', ['玉山東峰'], []],
+    ['songxuelou', ['合歡尖山', '合歡東峰', '合歡山主峰'], ['合歡山北峰', '合歡西峰', '文迷山']],
+    ['qixingshan', ['七星山東峰', '大屯山'], ['坡內坑山']],
+    ['xiangshan', ['拇指山'], ['清風崙']],
+    ['ogasawara', ['大塔山'], ['砂連山']],
+    ['yushan-main', ['玉山東峰'], ['赤門溪山東峰', '楓樹林山']],
   ]) {
     const v = TAIWAN_PRESETS.find(p => p.id === id)
     let h
