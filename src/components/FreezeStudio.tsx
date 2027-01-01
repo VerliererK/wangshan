@@ -1,3 +1,4 @@
+import { AlignmentPanel, AspectPanel, StylePanel } from './StudioTools'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronLeft,
@@ -10,18 +11,14 @@ import {
   Download,
   Eye,
   ImagePlus,
-  Mountain,
   RotateCcw,
   Share2,
-  SlidersHorizontal,
-  WandSparkles,
 } from 'lucide-react'
 import { usePhotoAlignment } from '../hooks/usePhotoAlignment'
 import type { TerrainStatus } from '../hooks/useTerrain'
 import { DEM_BANDS } from '../lib/dem'
 import { MIN_PHOTO_FOV, MAX_PHOTO_FOV } from '../lib/exif'
 import {
-  ASPECT_PRESETS,
   computeCroppedHfov,
   exportCleanPeakImage,
   exportScale,
@@ -39,41 +36,6 @@ import type {
   PlacedLabel,
   Viewpoint,
 } from '../types/peak'
-
-function AngleInput({ label, value, min, max, onCommit }: {
-  label: string
-  value: number
-  min: number
-  max: number
-  onCommit: (degrees: number) => void
-}) {
-  const display = value.toFixed(1)
-  return (
-    <label className="studio-angle">
-      {label}°
-      <input
-        key={display}
-        type="number"
-        step={0.1}
-        min={min}
-        max={max}
-        defaultValue={display}
-        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
-        onBlur={(e) => {
-          const input = e.currentTarget
-          if (!Number.isFinite(input.valueAsNumber)) {
-            input.value = display
-            return
-          }
-          if (input.value === display) return
-          const next = Math.max(min, Math.min(max, Math.round(input.valueAsNumber * 10) / 10))
-          input.value = next.toFixed(1)
-          onCommit(next)
-        }}
-      />
-    </label>
-  )
-}
 
 interface FreezeStudioProps {
   photoCanvas: HTMLCanvasElement | null
@@ -133,11 +95,7 @@ export function FreezeStudio({
   const placedRef = useRef<PlacedLabel[]>([])
 
   const [aspect, setAspect] = useState<AspectRatioKey>(() =>
-    isImportedPhoto
-      ? 'original'
-      : fallbackSrcSize.width > fallbackSrcSize.height
-        ? '16:9'
-        : '9:16',
+    isImportedPhoto ? 'original' : fallbackSrcSize.width > fallbackSrcSize.height ? '16:9' : '9:16',
   )
   const [options, setOptions] = useState<DisplayOptions>(() => ({
     ...initialOptions,
@@ -147,7 +105,10 @@ export function FreezeStudio({
   // Resolving a name from a late cell must not restart alignment or undo a drag.
   const captionSpot = useMemo(() => ({ ...viewpoint, name: spotName }), [viewpoint, spotName])
   const taiwan = inTaiwanCatalog(viewpoint.lat, viewpoint.lon)
-  const renderOptions = useMemo(() => taiwan ? options : { ...options, baiyueOnly: false }, [options, taiwan])
+  const renderOptions = useMemo(
+    () => (taiwan ? options : { ...options, baiyueOnly: false }),
+    [options, taiwan],
+  )
   const [headingOffset, setHeadingOffset] = useState(0)
   const [pitchOffset, setPitchOffset] = useState(0)
   const [rollOffset, setRollOffset] = useState(0)
@@ -155,7 +116,6 @@ export function FreezeStudio({
   const [currentPhotoHfov, setPhotoHfov] = useState(initialFov)
   const [hiddenPeakIds, setHiddenPeakIds] = useState<Set<string>>(() => new Set())
   const [panel, setPanel] = useState<'比例' | '樣式' | '對齊' | '更多' | null>(null)
-  const [showCalibrateSliders, setShowCalibrateSliders] = useState(false)
   const [matched, setMatched] = useState<Viewpoint | null>(null)
   const [frameSize, setFrameSize] = useState({ w: 320, h: 520 })
   const [exporting, setExporting] = useState(false)
@@ -168,24 +128,31 @@ export function FreezeStudio({
   const currentPitch = Math.max(-45, Math.min(55, initialPitchDeg + pitchOffset))
   const currentRoll = Math.max(-18, Math.min(18, initialRollDeg + rollOffset))
 
-  const applyAlignment = useCallback((solution: AlignmentSolution | null) => {
-    if (!solution) {
-      setToast('稜線不明確，已保留設定 · 可換拍攝點或手動微調')
-      return
-    }
-    const { projection: result, visibleBands } = solution
-    setHeadingOffset(result.headingDeg - initialHeadingDeg)
-    setPitchOffset(result.pitchDeg - initialPitchDeg)
-    setRollOffset(result.rollDeg - initialRollDeg)
-    setPhotoHfov(result.hfovDeg)
-    setForeground(visibleBands ? { viewpoint, bands: visibleBands } : null)
-    setMatched(viewpoint)
-    setToast(null)
-  }, [initialHeadingDeg, initialPitchDeg, initialRollDeg, viewpoint])
+  const applyAlignment = useCallback(
+    (solution: AlignmentSolution | null) => {
+      if (!solution) {
+        setToast('稜線不明確，已保留設定 · 可換拍攝點或手動微調')
+        return
+      }
+      const { projection: result, visibleBands } = solution
+      setHeadingOffset(result.headingDeg - initialHeadingDeg)
+      setPitchOffset(result.pitchDeg - initialPitchDeg)
+      setRollOffset(result.rollDeg - initialRollDeg)
+      setPhotoHfov(result.hfovDeg)
+      setForeground(visibleBands ? { viewpoint, bands: visibleBands } : null)
+      setMatched(viewpoint)
+      setToast(null)
+    },
+    [initialHeadingDeg, initialPitchDeg, initialRollDeg, viewpoint],
+  )
 
   const alignment = usePhotoAlignment({
-    photo: photoCanvas, horizon, viewpoint, automatic: autoAlign,
-    hints: alignmentHints, onResult: applyAlignment,
+    photo: photoCanvas,
+    horizon,
+    viewpoint,
+    automatic: autoAlign,
+    hints: alignmentHints,
+    onResult: applyAlignment,
   })
 
   // If haze hid the distant skyline, preview and export exactly the bands
@@ -196,7 +163,7 @@ export function FreezeStudio({
     const limit = DEM_BANDS[visibleBands - 1].maxDistM
     return {
       horizon: { ...horizon, bandAngles: horizon.bandAngles.slice(0, visibleBands) },
-      candidates: candidates.filter(c => c.distanceM <= limit),
+      candidates: candidates.filter((c) => c.distanceM <= limit),
     }
   }, [visibleBands, horizon, candidates])
 
@@ -214,10 +181,11 @@ export function FreezeStudio({
     const obs = new ResizeObserver(([{ contentRect }]) => {
       // Use the content box so CSS padding never squashes the calibrated image.
       const scale = Math.min(contentRect.width / width, contentRect.height / height)
-      if (scale > 0) setFrameSize({
-        w: Math.max(1, Math.round(width * scale)),
-        h: Math.max(1, Math.round(height * scale)),
-      })
+      if (scale > 0)
+        setFrameSize({
+          w: Math.max(1, Math.round(width * scale)),
+          h: Math.max(1, Math.round(height * scale)),
+        })
     })
     obs.observe(stage)
     return () => obs.disconnect()
@@ -262,10 +230,17 @@ export function FreezeStudio({
       viewpoint: captionSpot,
       dateLabel: photoDateLabel,
     })
-    placedRef.current = poster ? placed.map(p => ({
-      ...p, anchorX: p.anchorX * sx, anchorY: p.anchorY * sy,
-      hitX: p.hitX * sx, hitY: p.hitY * sy, hitW: p.hitW * sx, hitH: p.hitH * sy,
-    })) : placed
+    placedRef.current = poster
+      ? placed.map((p) => ({
+          ...p,
+          anchorX: p.anchorX * sx,
+          anchorY: p.anchorY * sy,
+          hitX: p.hitX * sx,
+          hitY: p.hitY * sy,
+          hitW: p.hitW * sx,
+          hitH: p.hitH * sy,
+        }))
+      : placed
   }, [
     aspect,
     frameSize,
@@ -346,7 +321,9 @@ export function FreezeStudio({
         const degPerPx = hfov / Math.max(120, frameSize.w)
         setMatched(null)
         setHeadingOffset((p) => p - dx * degPerPx)
-        setPitchOffset((p) => Math.max(-45 - initialPitchDeg, Math.min(55 - initialPitchDeg, p + dy * degPerPx)))
+        setPitchOffset((p) =>
+          Math.max(-45 - initialPitchDeg, Math.min(55 - initialPitchDeg, p + dy * degPerPx)),
+        )
       }
     }
   }
@@ -428,14 +405,15 @@ export function FreezeStudio({
     Math.abs(rollOffset) > 0.01 ||
     Math.abs(currentPhotoHfov - initialFov) > 0.01
 
-  const canNativeShare =
-    typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
   const aligned = matched === viewpoint
   const status = aligned ? (visibleBands ? '已對齊近景' : '已自動對齊') : '拖曳照片可微調山名位置'
-  const hintText = alignment.running ? '正在比對照片與稜線…'
-    : terrainStatus === 'loading' ? '正在載入地形…'
-    : toast ?? status
+  const hintText = alignment.running
+    ? '正在比對照片與稜線…'
+    : terrainStatus === 'loading'
+      ? '正在載入地形…'
+      : (toast ?? status)
   const tools = [
     { title: '比例', icon: Crop, value: aspect === 'original' ? '原始' : aspect },
     { title: '樣式', icon: Layers, value: options.style === 'capsule' ? '膠囊風' : '極簡海報' },
@@ -444,32 +422,36 @@ export function FreezeStudio({
 
   function closePanel() {
     setPanel(null)
-    setShowCalibrateSliders(false)
   }
-
-  const lensPresets = [
-    { label: '超廣', fov: 88 },
-    { label: '手機', fov: 68 },
-    { label: '標準', fov: 46 },
-    { label: '中長焦', fov: 34 },
-    { label: '長焦', fov: 22 },
-  ]
 
   return (
     <section className="studio-overlay" aria-label="照片編輯器">
       <header className="studio-header">
-        <button type="button" onClick={onClose}><ChevronLeft size={19} />返回</button>
-        <button type="button" className="studio-location" onClick={() => {
-          closePanel()
-          setToast(null)
-          onOpenViewpoint?.()
-        }} title="切換拍攝地點或輸入 GPS 座標">
-          <span>{spotName}</span><ChevronDown size={15} />
+        <button type="button" onClick={onClose}>
+          <ChevronLeft size={19} />
+          返回
+        </button>
+        <button
+          type="button"
+          className="studio-location"
+          onClick={() => {
+            closePanel()
+            setToast(null)
+            onOpenViewpoint?.()
+          }}
+          title="切換拍攝地點或輸入 GPS 座標"
+        >
+          <span>{spotName}</span>
+          <ChevronDown size={15} />
         </button>
         <div className="studio-more">
           {((isImportedPhoto && onImportAnotherPhoto) || hiddenPeakIds.size > 0 || hasAlignmentEdit) && (
-            <button type="button" aria-label="更多" aria-expanded={panel === '更多'}
-              onClick={() => panel === '更多' ? closePanel() : setPanel('更多')}>
+            <button
+              type="button"
+              aria-label="更多"
+              aria-expanded={panel === '更多'}
+              onClick={() => (panel === '更多' ? closePanel() : setPanel('更多'))}
+            >
               <Ellipsis size={23} />
             </button>
           )}
@@ -498,11 +480,16 @@ export function FreezeStudio({
           {dataNotice && (
             <div>
               {dataNotice}
-              {onRetryData && <button type="button" className="calibration-reset" onClick={onRetryData}>重試</button>}
+              {onRetryData && (
+                <button type="button" className="calibration-reset" onClick={onRetryData}>
+                  重試
+                </button>
+              )}
             </div>
           )}
           <div className={aligned && hintText === status ? 'studio-success' : ''}>
-            {aligned && hintText === status && <Check size={15} />}{hintText}
+            {aligned && hintText === status && <Check size={15} />}
+            {hintText}
           </div>
         </div>
         {!panel ? (
@@ -516,222 +503,128 @@ export function FreezeStudio({
                 </button>
               ))}
             </div>
-        <div className="studio-actions">
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={exporting || peaksLoading || alignment.running}
-            onClick={handleExport}
-          >
-            {peaksLoading ? '正在載入山頭…' : exporting ? (
-              <>
-                <Check size={17} />
-                正在合成高清圖…
-              </>
-            ) : canNativeShare ? (
-              <>
-                <Share2 size={17} />
-                分享 / 儲存高清圖
-              </>
-            ) : (
-              <>
-                <Download size={17} />
-                下載高清圖
-              </>
-            )}
-          </button>
-        </div>
+            <div className="studio-actions">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={exporting || peaksLoading || alignment.running}
+                onClick={handleExport}
+              >
+                {peaksLoading ? (
+                  '正在載入山頭…'
+                ) : exporting ? (
+                  <>
+                    <Check size={17} />
+                    正在合成高清圖…
+                  </>
+                ) : canNativeShare ? (
+                  <>
+                    <Share2 size={17} />
+                    分享 / 儲存高清圖
+                  </>
+                ) : (
+                  <>
+                    <Download size={17} />
+                    下載高清圖
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         ) : (
-          <section className="studio-panel" aria-label={panel}>
+          <section
+            key={panel}
+            className="studio-panel"
+            aria-label={panel}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') closePanel()
+            }}
+          >
             <div className="studio-panel-top">
               <strong>{panel}</strong>
-              <button type="button" onClick={closePanel}>完成</button>
+              <button type="button" autoFocus onClick={closePanel}>
+                完成
+              </button>
             </div>
             <div className="studio-panel-body">
-            {panel === '更多' && (
-        <div className="studio-menu">
-          {isImportedPhoto && onImportAnotherPhoto && (
-            <button
-              type="button"
-              className="studio-row"
-              onClick={() => { closePanel(); onImportAnotherPhoto() }}
-              title="載入其他照片"
-              aria-label="換照片"
-            >
-              <ImagePlus size={14} />
-              <span>換照片</span>
-            </button>
-          )}
-          {hiddenPeakIds.size > 0 && (
-            <button
-              type="button"
-              className="studio-row"
-              onClick={() => { closePanel(); setHiddenPeakIds(new Set()) }}
-              title="顯示所有已隱藏山頭"
-            >
-              <Eye size={14} />
-              還原隱藏的山名（{hiddenPeakIds.size}）
-            </button>
-          )}
-          {hasAlignmentEdit && (
-            <button
-              type="button"
-              className="studio-row"
-              onClick={() => {
-                closePanel()
-                setMatched(null)
-                alignment.cancel()
-                setHeadingOffset(0)
-                setPitchOffset(0)
-                setRollOffset(0)
-                setPhotoHfov(initialFov)
-                setForeground(null)
-                setToast('已重置對齊')
-              }}
-              title="重置微調對齊"
-              aria-label="重置"
-            >
-              <RotateCcw size={14} />
-              <span>重置對齊</span>
-            </button>
-          )}
-        </div>
-            )}
-            {panel === '比例' && (
-        <div className="control-strip" role="group" aria-label="輸出比例">
-          {ASPECT_PRESETS.map((preset) => (
-            <button
-              key={preset.key}
-              type="button"
-              className={`chip-btn ${aspect === preset.key ? 'active' : ''}`}
-              onClick={() => setAspect(preset.key)}
-            >
-              <span className="mono">{preset.label}</span>
-              <span style={{ opacity: 0.72, fontSize: 11 }}>{preset.sublabel}</span>
-            </button>
-          ))}
-        </div>
-
-            )}
-            {panel === '樣式' && (
-        <div className="control-strip" role="group" aria-label="風格與圖層">
-          <button
-            type="button"
-            className={`chip-btn ${options.style === 'capsule' ? 'teal-active' : ''}`}
-            onClick={() => updateOption('style', 'capsule')}
-          >
-            膠囊風
-          </button>
-          <button
-            type="button"
-            className={`chip-btn ${options.style === 'editorial' ? 'teal-active' : ''}`}
-            onClick={() => updateOption('style', 'editorial')}
-          >
-            極簡海報
-          </button>
-          <button
-            type="button"
-            className={`chip-btn ${options.showRidgeline ? 'teal-active' : ''}`}
-            onClick={() => updateOption('showRidgeline', !options.showRidgeline)}
-          >
-            <Mountain size={13} />
-            稜線
-          </button>
-          <button
-            type="button"
-            className={`chip-btn ${options.showElevation ? 'teal-active' : ''}`}
-            onClick={() => updateOption('showElevation', !options.showElevation)}
-          >
-            海拔
-          </button>
-          <button
-            type="button"
-            className={`chip-btn ${options.showDistance ? 'teal-active' : ''}`}
-            onClick={() => updateOption('showDistance', !options.showDistance)}
-          >
-            距離
-          </button>
-          {taiwan && (
-            <button
-              type="button"
-              className={`chip-btn ${options.baiyueOnly ? 'teal-active' : ''}`}
-              onClick={() => updateOption('baiyueOnly', !options.baiyueOnly)}
-            >
-              僅百岳
-            </button>
-          )}
-          <button
-            type="button"
-            className={`chip-btn ${options.showCaptionBar ? 'teal-active' : ''}`}
-            onClick={() => updateOption('showCaptionBar', !options.showCaptionBar)}
-          >
-            極簡落款
-          </button>
-        </div>
-            )}
-            {panel === '對齊' && (
-              <>
-                <div className="control-strip">
-          {photoCanvas && (
-            <button
-              type="button"
-              className="chip-btn"
-              disabled={!horizon || alignment.running}
-              onClick={alignment.start}
-              title="依拍攝位置重新比對原始照片稜線"
-            >
-              <WandSparkles size={13} />
-              自動對齊
-            </button>
-          )}
-          <button
-            type="button"
-            className={`chip-btn ${showCalibrateSliders ? 'teal-active' : ''}`}
-            onClick={() => setShowCalibrateSliders((v) => !v)}
-          >
-            <SlidersHorizontal size={13} />
-            進階校正
-          </button>
-        </div>
-
-        {showCalibrateSliders && (
-          <div className="studio-calibration"
-            onChangeCapture={() => setMatched(null)} onFocusCapture={alignment.cancel} onPointerDownCapture={alignment.cancel}>
-            <div className="control-strip" role="group" aria-label="焦段快速切換" style={{ gridColumn: '1 / -1' }}>
-              {lensPresets.map((lp) => (
-                <button
-                  key={lp.label}
-                  type="button"
-                  className={`chip-btn ${Math.abs(currentPhotoHfov - lp.fov) <= 4 ? 'teal-active' : ''}`}
-                  style={{ padding: '4px 9px', fontSize: 11.5 }}
-                  onClick={() => { setMatched(null); setPhotoHfov(lp.fov) }}
-                >
-                  {lp.label} <span className="mono">{lp.fov}°</span>
-                </button>
-              ))}
-            </div>
-            <AngleInput label="方位" value={currentHeading} min={0} max={360}
-              onCommit={(v) => setHeadingOffset(v - initialHeadingDeg)} />
-            <AngleInput label="仰角" value={currentPitch} min={-45} max={55}
-              onCommit={(v) => setPitchOffset(v - initialPitchDeg)} />
-            <AngleInput label="視角" value={currentPhotoHfov} min={MIN_PHOTO_FOV} max={MAX_PHOTO_FOV}
-              onCommit={setPhotoHfov} />
-            <AngleInput label="水平" value={currentRoll} min={-18} max={18}
-              onCommit={(v) => setRollOffset(v - initialRollDeg)} />
-            <label className="studio-slider">視角
-              <input type="range" aria-label="鏡頭廣角 (FOV)" min={MIN_PHOTO_FOV} max={MAX_PHOTO_FOV} step={0.1}
-                value={currentPhotoHfov} onChange={(e) => setPhotoHfov(e.target.valueAsNumber)} />
-            </label>
-            <label className="studio-slider">水平
-              <input type="range" aria-label="水平傾角 (Roll)" min={-18} max={18} step={0.1}
-                value={currentRoll} onChange={(e) => setRollOffset(e.target.valueAsNumber - initialRollDeg)} />
-            </label>
-          </div>
-        )}
-
-              </>
-            )}
+              {panel === '更多' && (
+                <div className="studio-menu">
+                  {isImportedPhoto && onImportAnotherPhoto && (
+                    <button
+                      type="button"
+                      className="studio-row"
+                      onClick={() => {
+                        closePanel()
+                        onImportAnotherPhoto()
+                      }}
+                      title="載入其他照片"
+                      aria-label="換照片"
+                    >
+                      <ImagePlus size={14} />
+                      <span>換照片</span>
+                    </button>
+                  )}
+                  {hiddenPeakIds.size > 0 && (
+                    <button
+                      type="button"
+                      className="studio-row"
+                      onClick={() => {
+                        closePanel()
+                        setHiddenPeakIds(new Set())
+                      }}
+                      title="顯示所有已隱藏山頭"
+                    >
+                      <Eye size={14} />
+                      還原隱藏的山名（{hiddenPeakIds.size}）
+                    </button>
+                  )}
+                  {hasAlignmentEdit && (
+                    <button
+                      type="button"
+                      className="studio-row"
+                      onClick={() => {
+                        closePanel()
+                        setMatched(null)
+                        alignment.cancel()
+                        setHeadingOffset(0)
+                        setPitchOffset(0)
+                        setRollOffset(0)
+                        setPhotoHfov(initialFov)
+                        setForeground(null)
+                        setToast('已重置對齊')
+                      }}
+                      title="重置微調對齊"
+                      aria-label="重置"
+                    >
+                      <RotateCcw size={14} />
+                      <span>重置對齊</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {panel === '比例' && (
+                <AspectPanel aspect={aspect} sourceRatio={srcW / srcH} onSelect={setAspect} />
+              )}
+              {panel === '樣式' && <StylePanel options={options} taiwan={taiwan} onUpdate={updateOption} />}
+              {panel === '對齊' && (
+                <AlignmentPanel
+                  heading={currentHeading}
+                  pitch={currentPitch}
+                  fov={currentPhotoHfov}
+                  roll={currentRoll}
+                  onAuto={photoCanvas ? alignment.start : undefined}
+                  busy={!horizon || alignment.running}
+                  onCancel={alignment.cancel}
+                  onChange={(key, value) => {
+                    alignment.cancel()
+                    setMatched(null)
+                    if (key === 'fov') setPhotoHfov(value)
+                    if (key === 'roll') setRollOffset(value - initialRollDeg)
+                    if (key === 'heading') setHeadingOffset(value - initialHeadingDeg)
+                    if (key === 'pitch') setPitchOffset(value - initialPitchDeg)
+                  }}
+                />
+              )}
             </div>
           </section>
         )}
