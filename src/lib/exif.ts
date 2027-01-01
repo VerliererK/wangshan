@@ -23,6 +23,9 @@ export interface LoadedPhoto {
   fileName: string
 }
 
+export const MIN_PHOTO_FOV = 6
+export const MAX_PHOTO_FOV = 112
+
 const MAX_IMPORT_DIM = 2400
 
 function readUint16(view: DataView, offset: number, little: boolean): number {
@@ -276,15 +279,14 @@ export function parsePhotoExif(buffer: ArrayBuffer): PhotoExifData | null {
 }
 
 /**
- * Estimate optical horizontal field of view (degrees) for an imported photo from its EXIF focal length
- * and image dimensions (handles both landscape & portrait orientations cleanly).
+ * Return an optical field-of-view hint only when the focal length is usable.
+ * A default UI value would bias the skyline search toward a phone lens.
  */
 export function estimatePhotoHfovDeg(
   exif: PhotoExifData | null,
   width: number,
   height: number,
-): number {
-  const isPortrait = height > width
+): number | undefined {
   let fl35 = exif?.focalLength35mm
 
   // Heuristic crop factor when only physical focal length is recorded
@@ -306,19 +308,21 @@ export function estimatePhotoHfovDeg(
       fl35 = exif.focalLengthMm // Full-frame
     } else if (modelStr.includes('iphone') || modelStr.includes('apple')) {
       fl35 = exif.focalLengthMm * 6.2 // Typical modern iPhone main sensor
+    } else if (modelStr.includes('dsc-hx')) {
+      fl35 = exif.focalLengthMm * 5.6 // 1/2.3-inch compact superzoom
     } else if (exif.focalLengthMm >= 10 && exif.focalLengthMm <= 200) {
       fl35 = exif.focalLengthMm * 1.5 // APS-C default
     }
   }
 
-  if (fl35 && fl35 >= 10 && fl35 <= 600) {
-    // 35mm full-frame sensor is 36mm (long) x 24mm (short)
-    const sensorW = isPortrait ? 24 : 36
-    const hfov = (2 * Math.atan(sensorW / (2 * fl35)) * 180) / Math.PI
-    return Math.max(18, Math.min(108, Math.round(hfov * 10) / 10))
-  }
-
-  return isPortrait ? 54 : 68
+  if (!fl35 || width <= 0 || height <= 0) return undefined
+  // Equivalent focal length is based on the diagonal of a 36×24 mm frame.
+  // Account for 4:3 phone sensors and assume wide crops retain the long edge.
+  const long = Math.max(width, height)
+  const longEdge = Math.min(36, Math.hypot(36, 24) * long / Math.hypot(width, height))
+  const sensorW = longEdge * width / long
+  const hfov = (2 * Math.atan(sensorW / (2 * fl35)) * 180) / Math.PI
+  return Math.max(MIN_PHOTO_FOV, Math.min(MAX_PHOTO_FOV, Math.round(hfov * 10) / 10))
 }
 
 /**

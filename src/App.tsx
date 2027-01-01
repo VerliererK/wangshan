@@ -425,7 +425,7 @@ export default function App() {
           shotId: Date.now(),
           photoCanvas: loaded.canvas,
           fallbackSrcSize: { width: loaded.width, height: loaded.height },
-          photoHfovDeg: estimatedHfov,
+          photoHfovDeg: estimatedHfov ?? (loaded.height > loaded.width ? 54 : 68),
           headingDeg: startHeading,
           pitchDeg: 0,
           rollDeg: 0,
