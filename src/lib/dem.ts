@@ -1,4 +1,7 @@
+import { radiusPadding } from './geo.ts'
+
 const DEG2RAD = Math.PI / 180
+export const MERCATOR_LIMIT = 85.05112878
 
 export interface DemBandSpec {
   zoom: number
@@ -15,10 +18,12 @@ export interface DemBandSpec {
 export const DEM_BANDS: DemBandSpec[] = [
   { zoom: 13, minDistM: 120, maxDistM: 1500, stepM: 22, dtmStepM: 10 },
   { zoom: 12, minDistM: 1500, maxDistM: 3800, stepM: 50, dtmStepM: 10 },
-  { zoom: 11, minDistM: 3800, maxDistM: 9000, stepM: 140, dtmStepM: 50 },
-  { zoom: 11, minDistM: 9000, maxDistM: 18000, stepM: 240, dtmStepM: 50 },
-  { zoom: 10, minDistM: 18000, maxDistM: 45000, stepM: 500, dtmStepM: 200 },
-  { zoom: 9, minDistM: 45000, maxDistM: 120000, stepM: 1100, dtmStepM: 200 },
+  // Keep radial samples close to the projected tile resolution in the
+  // middle distance. Long lenses resolve notches lost between 240 m samples.
+  { zoom: 11, minDistM: 3800, maxDistM: 9000, stepM: 70, dtmStepM: 50 },
+  { zoom: 11, minDistM: 9000, maxDistM: 18000, stepM: 120, dtmStepM: 50 },
+  { zoom: 10, minDistM: 18000, maxDistM: 45000, stepM: 250, dtmStepM: 200 },
+  { zoom: 9, minDistM: 45000, maxDistM: 120000, stepM: 550, dtmStepM: 200 },
 ]
 
 /** Cumulative line-of-sight distances, always strictly increasing. */
@@ -65,6 +70,34 @@ export function decodeTerrarium(r: number, g: number, b: number): number {
   return r * 256 + g + b / 256 - 32768
 }
 
+/** Bound terrestrial DEM heights without discarding the Himalayas or below-sea-level valleys. */
+export function terrainHeight(r: number, g: number, b: number): number {
+  const height = decodeTerrarium(r, g, b)
+  return height < -500 || height > 9000 ? 0 : height
+}
+
+/** Keep the ground resolution and tile count bounded as Mercator stretches toward the poles. */
+export function terrariumZoomOffset(lat: number) {
+  return Math.min(3, Math.floor(-Math.log2(Math.cos(Math.min(Math.abs(lat), MERCATOR_LIMIT) * DEG2RAD))))
+}
+
+export function wrapTileX(x: number, z: number) {
+  return x & ((1 << z) - 1)
+}
+
+/** Local .dtm grids store gzip-compressed 16-bit differences along each row. */
+export async function decodeDtm(response: Response, side: number) {
+  if (!response.ok || !response.body) throw new Error('Missing DTM')
+  const stream = response.body.pipeThrough(new DecompressionStream('gzip'))
+  const bytes = await new Response(stream).arrayBuffer()
+  if (bytes.byteLength !== side * side * 2) throw new Error('Invalid DTM')
+  const tile = new Int16Array(bytes)
+  for (let i = 0; i < tile.length; i += side) {
+    for (let j = i + 1; j < i + side; j++) tile[j] += tile[j - 1]
+  }
+  return tile
+}
+
 /** Compute list of unique (z, x, y) tiles covering a radius around (lat, lon) */
 export function tilesForRadius(
   lat: number,
@@ -72,22 +105,22 @@ export function tilesForRadius(
   radiusM: number,
   zoom: number,
 ): Array<{ z: number; x: number; y: number }> {
-  const latDelta = radiusM / 110500
-  const lonDelta = radiusM / (111320 * Math.max(0.2, Math.cos(lat * DEG2RAD)))
+  if (Math.abs(lat) > MERCATOR_LIMIT) return []
+  const { latDelta, lonDelta } = radiusPadding(lat, radiusM)
 
-  const nw = latLonToTileFloat(lat + latDelta, lon - lonDelta, zoom)
-  const se = latLonToTileFloat(lat - latDelta, lon + lonDelta, zoom)
+  const nw = latLonToTileFloat(Math.min(MERCATOR_LIMIT, lat + latDelta), lon - lonDelta, zoom)
+  const se = latLonToTileFloat(Math.max(-MERCATOR_LIMIT, lat - latDelta), lon + lonDelta, zoom)
   const maxTile = (1 << zoom) - 1
 
-  const x0 = Math.max(0, Math.floor(nw.tx))
-  const x1 = Math.min(maxTile, Math.floor(se.tx))
+  const x0 = Math.floor(nw.tx)
+  const x1 = Math.min(x0 + maxTile, Math.floor(se.tx))
   const y0 = Math.max(0, Math.floor(nw.ty))
   const y1 = Math.min(maxTile, Math.floor(se.ty))
 
   const tiles: Array<{ z: number; x: number; y: number }> = []
   for (let x = x0; x <= x1; x++) {
     for (let y = y0; y <= y1; y++) {
-      tiles.push({ z: zoom, x, y })
+      tiles.push({ z: zoom, x: wrapTileX(x, zoom), y })
     }
   }
   return tiles

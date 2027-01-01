@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { geoOffsetM } from '../lib/geo'
-import type { HorizonData, Viewpoint } from '../types/peak'
+import type { HorizonData, TerrainSource, Viewpoint } from '../types/peak'
 
-export type TerrainStatus = 'idle' | 'loading' | 'ready' | 'fallback'
+export type TerrainStatus = 'idle' | 'loading' | 'ready' | 'partial' | 'fallback'
 
 interface TerrainState {
   horizon: HorizonData | null
   status: TerrainStatus
   tilesLoaded: number
+  sources?: TerrainSource[]
 }
 
 interface TerrainQuery {
@@ -30,11 +31,16 @@ function canReuse(query: TerrainQuery, viewpoint: Viewpoint, telephoto: boolean)
 }
 
 /** Compute terrain on demand, keeping the worker's tile cache between locations. */
-export function useTerrain(viewpoint: Viewpoint | null, telephoto = false): TerrainState {
+export function useTerrain(viewpoint: Viewpoint | null, telephoto = false) {
   const [state, setState] = useState<(TerrainState & TerrainQuery) | null>(null)
   const workerRef = useRef<Worker | null>(null)
   const lastQueryRef = useRef<TerrainQuery | null>(null)
   const reqIdRef = useRef(0)
+  const [revision, setRevision] = useState(0)
+  const retry = useCallback(() => {
+    lastQueryRef.current = null
+    setRevision(r => r + 1)
+  }, [])
 
   useEffect(() => {
     const worker = new Worker(new URL('../workers/terrain.worker.ts', import.meta.url), {
@@ -61,8 +67,9 @@ export function useTerrain(viewpoint: Viewpoint | null, telephoto = false): Terr
             horizonDistKm: msg.horizonDistKm,
             maxAngles: msg.maxAngles,
           },
-          status: 'ready',
+          status: msg.incomplete ? 'partial' : 'ready',
           tilesLoaded: msg.tilesLoaded,
+          sources: msg.sources,
         })
       } else {
         setState({ ...query, horizon: null, status: 'fallback', tilesLoaded: 0 })
@@ -97,10 +104,20 @@ export function useTerrain(viewpoint: Viewpoint | null, telephoto = false): Terr
       eyeEle: viewpoint.ele,
       isLiveGps: Boolean(viewpoint.isLiveGps),
     })
-  }, [viewpoint, telephoto])
+  }, [viewpoint, telephoto, revision])
 
   // A new photo can render before the effect above runs. Never pair it with
   // the previous site's horizon, even for a single frame or worker request.
-  if (viewpoint && state && canReuse(state, viewpoint, telephoto)) return state
-  return { horizon: null, tilesLoaded: 0, status: viewpoint ? 'loading' : 'idle' }
+  const current = viewpoint && state && canReuse(state, viewpoint, telephoto) ? state : null
+  const status: TerrainStatus = current?.status ?? (viewpoint ? 'loading' : 'idle')
+  useEffect(() => {
+    if (status === 'fallback' || status === 'partial') {
+      window.addEventListener('online', retry)
+      return () => window.removeEventListener('online', retry)
+    }
+  }, [status, retry])
+  return {
+    horizon: current?.horizon ?? null, tilesLoaded: current?.tilesLoaded ?? 0,
+    sources: current?.sources ?? [], status, retry,
+  }
 }

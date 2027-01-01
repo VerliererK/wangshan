@@ -1,5 +1,5 @@
 import { coefficients, tileIds } from '../data/dtm/tiles.ts'
-import { latLonToTileFloat } from './dem.ts'
+import { decodeDtm, latLonToTileFloat } from './dem.ts'
 
 const side = 256
 const stride = side + 1
@@ -55,15 +55,7 @@ export function projectDtmRay(location: (d: number) => { lat: number; lon: numbe
 async function loadTile(url: string, signal: AbortSignal) {
   let tile = cache.get(url)
   if (!tile) {
-    const response = await fetch(url, { signal })
-    if (!response.ok || !response.body) throw new Error('Missing DTM')
-    const stream = response.body.pipeThrough(new DecompressionStream('gzip'))
-    const bytes = await new Response(stream).arrayBuffer()
-    if (bytes.byteLength !== stride * stride * 2) throw new Error('Invalid DTM')
-    tile = new Int16Array(bytes)
-    for (let i = 0; i < tile.length; i += stride) {
-      for (let j = i + 1; j < i + stride; j++) tile[j] += tile[j - 1]
-    }
+    tile = await decodeDtm(await fetch(url, { signal }), stride)
   }
   cache.delete(url)
   cache.set(url, tile)
@@ -104,7 +96,8 @@ export async function loadTaiwanTerrain(
     }
   }
   await Promise.all(Array.from({ length: 6 }, load))
-  if (signal.aborted || !tiles.size) return null
+  if (!tiles.size) return null
+  if (signal.aborted) complete = false
 
   function samplePixel(pixel: { x: number; y: number }, zoom: number) {
     const scale = zoom >= 12 ? 1 : zoom === 11 ? 4 : 16

@@ -12,9 +12,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'data/peaks-tw.json'],
       manifest: {
-        name: '望山 Wangshan — 台灣 AR 認山頭',
+        name: '望山 Wangshan — AR 認山頭',
         short_name: '望山',
-        description: '開源、低耗電台灣 AR 認山頭 PWA，支援 PeakVisor 膠囊與極簡山岳海報風格 IG 質感出圖',
+        description: '用即時相機和 GPS 照片辨識台灣與海外山峰，支援膠囊及極簡海報風格出圖。',
         theme_color: '#0b0f12',
         background_color: '#0b0f12',
         display: 'standalone',
@@ -38,6 +38,16 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,bin,html,svg,png,json,woff2}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         runtimeCaching: [
+          {
+            // Both filenames include a content hash. Keep overseas data on demand.
+            urlPattern: /\/(?:data\/world\/[gn]\d+-[a-f0-9]+\.peaks|assets\/(?:tre-cime|seceda)-[^/]+\.dtm)$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'wangshan-world',
+              expiration: { maxEntries: 80, maxAgeSeconds: 60 * 60 * 24 * 90 },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
           {
             urlPattern: /^https:\/\/s3\.amazonaws\.com\/elevation-tiles-prod\/terrarium\/.*/i,
             handler: 'CacheFirst',

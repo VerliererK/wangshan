@@ -1,15 +1,19 @@
 import {
   DEM_BANDS,
+  MERCATOR_LIMIT,
   OCCLUSION_SHELL_KM,
-  decodeTerrarium,
   latLonToTileFloat,
   terrariumTileUrl,
+  terrariumZoomOffset,
+  terrainHeight,
   tilesForRadius,
+  wrapTileX,
 } from '../lib/dem.ts'
 import { EARTH_RADIUS_M, EFFECTIVE_RADIUS_M } from '../lib/geo.ts'
-import { loadLocalTerrain } from '../lib/localTerrain.ts'
+import { loadLocalTerrain, localGridAt } from '../lib/localTerrain.ts'
 import { decodePngRgb } from '../lib/png.ts'
 import { intersectsDtmVoid, loadTaiwanTerrain, projectDtmRay } from '../lib/taiwanTerrain.ts'
+import type { TerrainSource } from '../types/peak.ts'
 
 const DEG2RAD = Math.PI / 180
 const RAD2DEG = 180 / Math.PI
@@ -29,6 +33,8 @@ interface WorkerRequest {
 interface WorkerResponse {
   requestId: number
   status: 'ready' | 'fallback'
+  incomplete?: boolean
+  sources?: TerrainSource[]
   lat: number
   lon: number
   eyeEle: number
@@ -43,14 +49,23 @@ interface WorkerResponse {
 }
 
 /** Lightweight LRU cache of decoded 256x256 elevation tiles (Float32Array meters) */
-const tileCache = new Map<string, Float32Array>()
+type Tiles = Map<number, Float32Array>
+const tileCache: Tiles = new Map()
+const localCache = new Map<URL, ArrayBuffer>()
 
-function cacheSet(key: string, data: Float32Array) {
+// Interpolation performs hundreds of thousands of lookups per viewpoint.
+// Reserve 14 bits per axis (the finest band is z13), including a spare
+// boundary row, to avoid allocating a string for each terrain sample.
+function tileKey(z: number, x: number, y: number) {
+  return (z * 16384 + x) * 16384 + y
+}
+
+function cacheSet(key: number, data: Float32Array) {
   if (tileCache.has(key)) {
     tileCache.delete(key)
   } else if (tileCache.size >= MAX_CACHED_TILES) {
     const oldest = tileCache.keys().next().value
-    if (oldest) tileCache.delete(oldest)
+    if (oldest !== undefined) tileCache.delete(oldest)
   }
   tileCache.set(key, data)
 }
@@ -83,8 +98,7 @@ async function decodeViaCanvas(buffer: ArrayBuffer): Promise<Float32Array | null
   const rawElev = new Float32Array(TILE_SIZE * TILE_SIZE)
   for (let i = 0, p = 0; i < rawElev.length; i++, p += 4) {
     const a = data[p + 3]
-    const h = decodeTerrarium(data[p], data[p + 1], data[p + 2])
-    rawElev[i] = a < 250 || h < -100 || h > 5000 ? 0 : h
+    rawElev[i] = a < 250 ? 0 : terrainHeight(data[p], data[p + 1], data[p + 2])
   }
   return rawElev
 }
@@ -104,6 +118,10 @@ function despikeTile(elev: Float32Array, z: number): Float32Array {
       const idx = row + x
       const v = elev[idx]
 
+      // Two neighbours within the threshold already prove that the
+      // second-highest neighbour is high enough. Sort only the rare outliers.
+      if (v <= Math.min(elev[idx - 1], elev[idx + 1]) + spikeThreshold) continue
+
       neighbors[0] = elev[idx - TILE_SIZE - 1]
       neighbors[1] = elev[idx - TILE_SIZE]
       neighbors[2] = elev[idx - TILE_SIZE + 1]
@@ -115,11 +133,7 @@ function despikeTile(elev: Float32Array, z: number): Float32Array {
 
       neighbors.sort()
       const secondHighest = neighbors[6]
-      const upperMedian = neighbors[4]
-
-      if (!Number.isFinite(v) || v < -80 || v > 5000) {
-        out[idx] = upperMedian
-      } else if (v > secondHighest + spikeThreshold) {
+      if (v > secondHighest + spikeThreshold) {
         out[idx] = secondHighest + spikeThreshold * 0.25
       }
     }
@@ -142,9 +156,12 @@ async function fetchTileElevation(
   y: number,
   signal: AbortSignal,
 ): Promise<Float32Array | null> {
-  const key = `${z}/${x}/${y}`
+  const key = tileKey(z, x, y)
   const existing = tileCache.get(key)
-  if (existing) return existing
+  if (existing) {
+    cacheSet(key, existing)
+    return existing
+  }
 
   try {
     const res = await fetch(terrariumTileUrl(z, x, y), { mode: 'cors', signal })
@@ -158,8 +175,7 @@ async function fetchTileElevation(
         rawElev = new Float32Array(TILE_SIZE * TILE_SIZE)
         const rgb = png.rgb
         for (let i = 0, p = 0; i < rawElev.length; i++, p += 3) {
-          const h = decodeTerrarium(rgb[p], rgb[p + 1], rgb[p + 2])
-          rawElev[i] = h < -100 || h > 5000 ? 0 : h
+          rawElev[i] = terrainHeight(rgb[p], rgb[p + 1], rgb[p + 2])
         }
       }
     } catch {
@@ -176,10 +192,10 @@ async function fetchTileElevation(
   }
 }
 
-function edgePixel(tile: Float32Array, z: number, x: number, y: number, col: number, row: number) {
+function edgePixel(tiles: Tiles, tile: Float32Array, z: number, x: number, y: number, col: number, row: number) {
   const dx = Math.floor(col / TILE_SIZE)
   const dy = Math.floor(row / TILE_SIZE)
-  const neighbor = tileCache.get(`${z}/${x + dx}/${y + dy}`)
+  const neighbor = tiles.get(tileKey(z, wrapTileX(x + dx, z), y + dy))
   if (neighbor) return neighbor[(row - dy * TILE_SIZE) * TILE_SIZE + col - dx * TILE_SIZE]
   // At the edge of the downloaded area, clamp to the closest available pixel.
   const clamp = (v: number) => Math.max(0, Math.min(TILE_SIZE - 1, v))
@@ -187,15 +203,28 @@ function edgePixel(tile: Float32Array, z: number, x: number, y: number, col: num
 }
 
 /** Bilinear sample elevation (meters) from cached tiles at given zoom */
-function sampleElevation(lat: number, lon: number, z: number): number | null {
-  const { tx, ty } = latLonToTileFloat(lat, lon, z)
-  const x = Math.floor(tx)
+function sampleElevation(tiles: Tiles, lat: number, lon: number, z: number, useFine: boolean): number | null {
+  if (Math.abs(lat) > MERCATOR_LIMIT) return null
+  let { tx, ty } = latLonToTileFloat(lat, lon, z)
+  // The second band overlaps downloaded near tiles. Prefer the finer source
+  // there. Some coarser tiles contain resampling artifacts over level water
+  // (e.g. a 2,176 m pixel by Lake Kawaguchi at 830 m). Never request extra
+  // tiles or depend on which other viewpoints happened to be cached.
+  if (useFine) {
+    const child = tileKey(z + 1, wrapTileX(Math.floor(tx * 2), z + 1), Math.floor(ty * 2))
+    if (tiles.has(child)) {
+      tx *= 2
+      ty *= 2
+      z++
+    }
+  }
+  const x = wrapTileX(Math.floor(tx), z)
   const y = Math.floor(ty)
-  const tile = tileCache.get(`${z}/${x}/${y}`)
+  const tile = tiles.get(tileKey(z, x, y))
   if (!tile) return null
 
   // Pixel centres lie half a cell inside the tile. Interpolate across tile seams.
-  const px = (tx - x) * TILE_SIZE - 0.5
+  const px = (tx - Math.floor(tx)) * TILE_SIZE - 0.5
   const py = (ty - y) * TILE_SIZE - 0.5
   const x0 = Math.floor(px)
   const y0 = Math.floor(py)
@@ -203,10 +232,10 @@ function sampleElevation(lat: number, lon: number, z: number): number | null {
   const fy = py - y0
   const edge = x0 < 0 || y0 < 0 || x0 >= TILE_SIZE - 1 || y0 >= TILE_SIZE - 1
   const offset = y0 * TILE_SIZE + x0
-  const v00 = edge ? edgePixel(tile, z, x, y, x0, y0) : tile[offset]
-  const v10 = edge ? edgePixel(tile, z, x, y, x0 + 1, y0) : tile[offset + 1]
-  const v01 = edge ? edgePixel(tile, z, x, y, x0, y0 + 1) : tile[offset + TILE_SIZE]
-  const v11 = edge ? edgePixel(tile, z, x, y, x0 + 1, y0 + 1) : tile[offset + TILE_SIZE + 1]
+  const v00 = edge ? edgePixel(tiles, tile, z, x, y, x0, y0) : tile[offset]
+  const v10 = edge ? edgePixel(tiles, tile, z, x, y, x0 + 1, y0) : tile[offset + 1]
+  const v01 = edge ? edgePixel(tiles, tile, z, x, y, x0, y0 + 1) : tile[offset + TILE_SIZE]
+  const v11 = edge ? edgePixel(tiles, tile, z, x, y, x0 + 1, y0 + 1) : tile[offset + TILE_SIZE + 1]
 
   return (
     v00 * (1 - fx) * (1 - fy) +
@@ -218,23 +247,23 @@ function sampleElevation(lat: number, lon: number, z: number): number | null {
 
 async function fetchTilesConcurrent(
   coords: Array<{ z: number; x: number; y: number }>,
+  tiles: Tiles,
   signal: AbortSignal,
   concurrency = 6,
-): Promise<number> {
-  let loaded = 0
+) {
   let cursor = 0
 
   async function worker() {
     while (cursor < coords.length && !signal.aborted) {
       const item = coords[cursor++]
       const res = await fetchTileElevation(item.z, item.x, item.y, signal)
-      if (res) loaded++
+      if (res) tiles.set(tileKey(item.z, item.x, item.y), res)
     }
   }
 
   const runners = Array.from({ length: Math.min(concurrency, coords.length) }, () => worker())
   await Promise.all(runners)
-  return loaded
+  return tiles.size
 }
 
 let activeAbort: AbortController | null = null
@@ -252,11 +281,17 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const bins = Math.round(360 / stepDeg)
 
   // Gather unique tiles across all 6 bands (bands 2 & 3 share z=11)
-  const seenTiles = new Set<string>()
+  const zoomOffset = terrariumZoomOffset(lat)
+  const seenTiles = new Set<number>()
+  // Retain just this request's tiles for interpolation, including seam
+  // neighbours. A recent visit to a different location cannot change a ray.
+  const tiles: Tiles = new Map()
+  const remoteSample = (lat: number, lon: number, zoom: number) =>
+    sampleElevation(tiles, lat, lon, zoom - zoomOffset, zoom === 12)
   const allTiles: Array<{ z: number; x: number; y: number }> = []
   for (const band of DEM_BANDS) {
-    for (const t of tilesForRadius(lat, lon, band.maxDistM, band.zoom)) {
-      const key = `${t.z}/${t.x}/${t.y}`
+    for (const t of tilesForRadius(lat, lon, band.maxDistM, band.zoom - zoomOffset)) {
+      const key = tileKey(t.z, t.x, t.y)
       if (!seenTiles.has(key)) {
         seenTiles.add(key)
         allTiles.push(t)
@@ -264,27 +299,41 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
   }
 
+  // One hanging request on a weak connection should not hold back every
+  // successful tile. A superseded location, in contrast, must never post.
+  const timer = setTimeout(() => abort.abort(), 20000)
   const national = event.data.dtmBase
     ? await loadTaiwanTerrain(event.data.dtmBase, lat, lon, abort.signal, telephoto)
     : null
-  if (abort.signal.aborted) return
+  if (activeAbort !== abort) {
+    clearTimeout(timer)
+    return
+  }
   const remoteTiles = national?.complete ? allTiles.filter(intersectsDtmVoid) : allTiles
   const fallback = (lat: number, lon: number, zoom: number) =>
-    national?.sample(lat, lon, zoom) ?? (remoteTiles.length ? sampleElevation(lat, lon, zoom) : null)
+    national?.sample(lat, lon, zoom) ?? (remoteTiles.length ? remoteSample(lat, lon, zoom) : null)
+  const grid = localGridAt(lat, lon)
   const [remoteCount, terrain] = await Promise.all([
-    fetchTilesConcurrent(remoteTiles, abort.signal),
-    loadLocalTerrain(lat, lon, abort.signal, fallback),
+    fetchTilesConcurrent(remoteTiles, tiles, abort.signal),
+    grid ? loadLocalTerrain(grid, abort.signal, fallback, localCache) : null,
   ])
+  clearTimeout(timer)
+  if (activeAbort !== abort) return
   const tilesLoaded = (national?.count ?? 0) + remoteCount + (terrain ? 1 : 0)
-  if (abort.signal.aborted) return
+  const sources: TerrainSource[] = []
+  if (grid && terrain) sources.push(grid.source)
+  if (national && !sources.includes('taiwan')) sources.push('taiwan')
+  if (remoteCount) sources.push('terrarium')
 
   // Use DEM ground elevation (+2.5m eye height) in the same MSL datum for live GPS,
   // avoiding Taiwan's ~+22m WGS84 ellipsoidal geoid offset from browser coords.altitude.
   // For curated viewpoints, add +1.8m standing human camera height above summit ground.
   const groundEle =
     (terrain ?? fallback)(lat, lon, 13) ??
-    sampleElevation(lat, lon, 12) ??
-    sampleElevation(lat, lon, 11)
+    remoteSample(lat, lon, 12) ??
+    remoteSample(lat, lon, 11) ??
+    remoteSample(lat, lon, 10) ??
+    remoteSample(lat, lon, 9)
   const eyeEle =
     groundEle !== null
       ? isLiveGps
@@ -358,7 +407,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         let h = !local && pixelAt ? national.samplePixel(pixelAt(d), detailed ? 12 : band.zoom) : null
         if (h === null && (local || detailed || remoteCount)) {
           const p = location(d)
-          h = (local ?? (detailed ? fallback : sampleElevation))(p.lat, p.lon, band.zoom)
+          h = (local ?? (detailed ? fallback : remoteSample))(p.lat, p.lon, band.zoom)
         }
         if (h === null) continue
 
@@ -392,11 +441,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     if (near < Infinity || second < Infinity) trace(b, near, second)
   }
 
-  if (abort.signal.aborted) return
-
   const response: WorkerResponse = {
     requestId,
     status: 'ready',
+    sources,
+    incomplete: Boolean(grid && !terrain) || (!national?.complete && remoteCount < remoteTiles.length),
     lat,
     lon,
     eyeEle,
