@@ -446,6 +446,7 @@ function drawCapsuleLabels(
 ): PlacedLabel[] {
   const placed: PlacedLabel[] = []
   const occupied: RotatedBox[] = []
+  const occupiedHoriz: Rect[] = []
   const stems: StemSeg[] = []
 
   const fontSize = Math.round(12.5 * scale)
@@ -488,6 +489,7 @@ function drawCapsuleLabels(
 
     let chosenTopY: number | null = null
     let chosenBox: RotatedBox | null = null
+    let horizPlacement: { pillX: number; pillCy: number; rect: Rect; side: 'right' | 'left' } | null = null
 
     for (const tier of tiers) {
       const topY = y - tier
@@ -511,10 +513,20 @@ function drawCapsuleLabels(
       }
       const stem: StemSeg = { x, yTop: topY, yBot: y }
 
-      const hitsLabel = occupied.some((r) => rotatedOverlap(r, rBox, 10 * scale))
+      const hitsLabel =
+        occupied.some((r) => rotatedOverlap(r, rBox, 10 * scale)) ||
+        occupiedHoriz.some((hr) => rectHitsRotated(hr, rBox, 8 * scale))
       const hitsHud = hudRects.some((hr) => rectHitsRotated(hr, rBox, 5 * scale))
       const hitsExistingStem = stems.some((s) => stemHitsRotated(s, rBox, 5 * scale))
-      const stemHitsLabel = occupied.some((r) => stemHitsRotated(stem, r, 4.5 * scale))
+      const stemHitsLabel =
+        occupied.some((r) => stemHitsRotated(stem, r, 4.5 * scale)) ||
+        occupiedHoriz.some((hr) =>
+          rectsOverlap(
+            hr,
+            { x: stem.x - 4 * scale, y: stem.yTop, w: 8 * scale, h: stem.yBot - stem.yTop },
+            4 * scale,
+          ),
+        )
       if (!hitsLabel && !hitsHud && !hitsExistingStem && !stemHitsLabel) {
         chosenTopY = topY
         chosenBox = rBox
@@ -522,7 +534,44 @@ function drawCapsuleLabels(
       }
     }
 
-    if (chosenTopY === null || !chosenBox) {
+    // Top-edge hero fallback: ONLY when an upward -45° capsule would clip past the top edge,
+    // place a crisp horizontal capsule beside the summit in open sky (never clutter lower slopes)
+    const clippedByTop = y - tiers[0] - totalW * cos45 - halfH * cos45 < topSafe
+    if (chosenTopY === null && clippedByTop && y >= 10 * scale && y <= bottomSafe) {
+      const gap = Math.round(16 * scale)
+      const cy = Math.max(Math.round(12 * scale) + halfH, Math.min(bottomSafe - halfH, y))
+      const sideAttempts: Array<{ side: 'right' | 'left'; pillX: number }> = [
+        { side: 'right', pillX: x + gap },
+        { side: 'left', pillX: x - gap - totalW },
+      ]
+      for (const attempt of sideAttempts) {
+        const hRect: Rect = {
+          x: attempt.pillX,
+          y: cy - halfH,
+          w: totalW,
+          h: pillH,
+        }
+        if (hRect.x < 8 * scale || hRect.x + hRect.w > width - 8 * scale) continue
+        if (hRect.y < 10 * scale || hRect.y + hRect.h > bottomSafe) continue
+        const hitsLabel =
+          occupiedHoriz.some((r) => rectsOverlap(r, hRect, 8 * scale)) ||
+          occupied.some((r) => rectHitsRotated(hRect, r, 8 * scale))
+        const hitsHud = hudRects.some((hr) => rectsOverlap(hr, hRect, 5 * scale))
+        const hitsStem = stems.some((s) =>
+          rectsOverlap(
+            { x: s.x - 4 * scale, y: s.yTop, w: 8 * scale, h: s.yBot - s.yTop },
+            hRect,
+            4 * scale,
+          ),
+        )
+        if (!hitsLabel && !hitsHud && !hitsStem) {
+          horizPlacement = { pillX: attempt.pillX, pillCy: cy, rect: hRect, side: attempt.side }
+          break
+        }
+      }
+    }
+
+    if (chosenTopY === null && !horizPlacement) {
       // Quiet summit dot for peaks that couldn't claim clean whitespace
       ctx.beginPath()
       ctx.arc(x, y, 2.2 * scale, 0, Math.PI * 2)
@@ -531,36 +580,71 @@ function drawCapsuleLabels(
       continue
     }
 
-    occupied.push(chosenBox)
-    stems.push({ x, yTop: chosenTopY, yBot: y })
-    placed.push({
-      candidate,
-      anchorX: x,
-      anchorY: y,
-      hitX: chosenBox.aabb.x,
-      hitY: chosenBox.aabb.y,
-      hitW: chosenBox.aabb.w,
-      hitH: chosenBox.aabb.h,
-    })
+    if (chosenBox && chosenTopY !== null) {
+      occupied.push(chosenBox)
+      stems.push({ x, yTop: chosenTopY, yBot: y })
+      placed.push({
+        candidate,
+        anchorX: x,
+        anchorY: y,
+        hitX: chosenBox.aabb.x,
+        hitY: chosenBox.aabb.y,
+        hitW: chosenBox.aabb.w,
+        hitH: chosenBox.aabb.h,
+      })
+    } else if (horizPlacement) {
+      occupiedHoriz.push(horizPlacement.rect)
+      placed.push({
+        candidate,
+        anchorX: x,
+        anchorY: y,
+        hitX: horizPlacement.rect.x,
+        hitY: horizPlacement.rect.y,
+        hitW: horizPlacement.rect.w,
+        hitH: horizPlacement.rect.h,
+      })
+    }
 
     const alpha = occluded ? 0.54 : 1.0
     ctx.save()
     ctx.globalAlpha = alpha
 
-    // Vertical leader line from summit to pill base
-    ctx.beginPath()
-    ctx.moveTo(x, y - 4 * scale)
-    ctx.lineTo(x, chosenTopY + 2 * scale)
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.38)'
-    ctx.lineWidth = 2.2 * scale
-    ctx.stroke()
+    if (horizPlacement) {
+      // Horizontal leader line from summit pin to side capsule
+      const endX =
+        horizPlacement.side === 'right'
+          ? horizPlacement.pillX + 2 * scale
+          : horizPlacement.pillX + totalW - 2 * scale
+      const startX = horizPlacement.side === 'right' ? x + 4 * scale : x - 4 * scale
+      ctx.beginPath()
+      ctx.moveTo(startX, y)
+      ctx.lineTo(endX, horizPlacement.pillCy)
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.38)'
+      ctx.lineWidth = 2.2 * scale
+      ctx.stroke()
 
-    ctx.beginPath()
-    ctx.moveTo(x, y - 4 * scale)
-    ctx.lineTo(x, chosenTopY + 2 * scale)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
-    ctx.lineWidth = 1.05 * scale
-    ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(startX, y)
+      ctx.lineTo(endX, horizPlacement.pillCy)
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+      ctx.lineWidth = 1.05 * scale
+      ctx.stroke()
+    } else if (chosenTopY !== null) {
+      // Vertical leader line from summit to pill base
+      ctx.beginPath()
+      ctx.moveTo(x, y - 4 * scale)
+      ctx.lineTo(x, chosenTopY + 2 * scale)
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.38)'
+      ctx.lineWidth = 2.2 * scale
+      ctx.stroke()
+
+      ctx.beginPath()
+      ctx.moveTo(x, y - 4 * scale)
+      ctx.lineTo(x, chosenTopY + 2 * scale)
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+      ctx.lineWidth = 1.05 * scale
+      ctx.stroke()
+    }
 
     // Summit anchor pin
     const accentColor =
@@ -573,9 +657,13 @@ function drawCapsuleLabels(
     ctx.strokeStyle = '#ffffff'
     ctx.stroke()
 
-    // Rotated diagonal capsule pill
-    ctx.translate(x, chosenTopY)
-    ctx.rotate(angleRad)
+    // Position capsule pill (either horizontal side fallback or -45° diagonal)
+    if (horizPlacement) {
+      ctx.translate(horizPlacement.pillX, horizPlacement.pillCy)
+    } else if (chosenTopY !== null) {
+      ctx.translate(x, chosenTopY)
+      ctx.rotate(angleRad)
+    }
 
     // Subtle elevation shadow
     ctx.save()
