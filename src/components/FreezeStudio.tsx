@@ -206,6 +206,15 @@ export function FreezeStudio({
     return () => obs.disconnect()
   }, [aspect, srcW, srcH])
 
+  // Canvas text is not repainted by the browser when a fallback font is
+  // replaced. Refresh the frozen preview and tap targets when fonts arrive.
+  const [fontRevision, setFontRevision] = useState(0)
+  useEffect(() => {
+    const refresh = () => setFontRevision(revision => revision + 1)
+    document.fonts?.addEventListener('loadingdone', refresh)
+    return () => document.fonts?.removeEventListener('loadingdone', refresh)
+  }, [])
+
   // Render frozen preview on-demand (zero continuous RAF loop -> zero battery burn!)
   useEffect(() => {
     const canvas = canvasRef.current
@@ -237,7 +246,7 @@ export function FreezeStudio({
         rollDeg: currentRoll,
         hfovDeg,
       },
-      ...scene,
+      horizon: scene.horizon,
       options: needsLocation
         ? { ...renderOptions, showCaptionBar: false, showRidgeline: false }
         : renderOptions,
@@ -261,6 +270,7 @@ export function FreezeStudio({
       : placed
   }, [
     aspect,
+    fontRevision,
     frameSize,
     currentHeading,
     currentPitch,

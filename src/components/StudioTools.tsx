@@ -30,6 +30,11 @@ export function AspectPanel({
   )
 }
 
+function revealSettings(event: React.SyntheticEvent<HTMLDetailsElement>) {
+  const details = event.currentTarget
+  if (details.open) details.scrollIntoView({ block: 'nearest' })
+}
+
 export function StylePanel({
   options,
   taiwan,
@@ -78,7 +83,7 @@ export function StylePanel({
       {toggle('showRidgeline', '稜線')}
       {toggle('showElevation', '海拔')}
       {toggle('showDistance', '距離')}
-      <details className="studio-details">
+      <details className="studio-details" onToggle={revealSettings}>
         <summary>
           更多顯示設定
           <ChevronDown size={16} />
@@ -197,7 +202,7 @@ export function AlignmentPanel({
           />
           <span>{roll.toFixed(1)}°</span>
         </label>
-        <details className="studio-details">
+        <details className="studio-details" onToggle={revealSettings}>
           <summary>
             進階校正
             <ChevronDown size={16} />

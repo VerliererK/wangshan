@@ -831,6 +831,7 @@ input[type='range'] {
   display: flex;
   align-items: center;
   justify-content: center;
+  white-space: nowrap;
   background: linear-gradient(#94afc4, #f6e6d1);
   color: #12242d;
   font-weight: 600;
@@ -845,7 +846,7 @@ input[type='range'] {
   display: grid;
   place-items: center;
   height: 23px;
-  padding-inline: 6px;
+  padding-inline: 4px;
   background: #fff;
   border-radius: 12px 0 0 12px;
 }
@@ -1078,17 +1079,49 @@ input[type='range'] {
   }
 
   .studio-controls {
-    min-width: 0;
-    padding: 8px 10px calc(8px + var(--safe-bottom));
-    gap: 6px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 0 8px var(--safe-bottom);
     overflow: hidden auto;
   }
 
-  .studio-panel { max-height: none; }
-
-  .studio-controls > * {
-    flex-shrink: 0;
+  .studio-hint-bar {
+    padding: 4px 4px 10px;
   }
+
+  .studio-home, .studio-panel {
+    border-radius: 16px;
+    padding-inline: 10px;
+    padding-bottom: 8px;
+  }
+
+  .studio-panel {
+    min-height: 0;
+    max-height: 100%;
+  }
+
+  .studio-panel-top {
+    margin-bottom: 0;
+  }
+
+  .studio-styles {
+    gap: 6px;
+  }
+
+  .studio-sample {
+    height: 40px;
+  }
+
+  .studio-sample.capsule span {
+    font-size: 10px;
+    padding-inline: 3px;
+  }
+
+  .studio-styles button {
+    padding: 3px 3px 5px;
+  }
+
 }
 
 .preset-groups {
@@ -1137,6 +1170,10 @@ input[type='range'] {
   gap: 8px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.studio-hint-bar:has(.studio-tip), .studio-hint-bar:has(.studio-undo) {
+  min-height: 72px;
 }
 
 .studio-tip {
