@@ -11,18 +11,19 @@ import {
 import { FreezeStudio } from './components/FreezeStudio'
 import { SettingsSheet } from './components/SettingsSheet'
 import { ViewpointSheet } from './components/ViewpointSheet'
-import { TAIWAN_PRESETS } from './data/presets'
 import { useCamera } from './hooks/useCamera'
 import { useGeolocation } from './hooks/useGeolocation'
 import { useOrientation } from './hooks/useOrientation'
+import { usePeaks } from './hooks/usePeaks'
 import { useTerrain } from './hooks/useTerrain'
 import { estimatePhotoHfovDeg, loadPhotoFile } from './lib/exif'
 import { viewportHfovToPhotoHfov } from './lib/exporter'
-import { cardinalZh, computePeakCandidates, geoOffsetM, normalizeDeg } from './lib/geo'
-import { loadTaiwanPeaks } from './lib/peaks'
+import { cardinalZh, computePeakCandidates, formatCoordinates, normalizeDeg } from './lib/geo'
+import { inTaiwanCatalog } from './lib/peakIndex'
+import { photoSpotName } from './lib/viewpoints'
 import type { AlignmentHints } from './lib/photoAlignment'
 import { renderPeakScene } from './lib/renderer'
-import type { DisplayOptions, PeakRecord } from './types/peak'
+import type { DisplayOptions } from './types/peak'
 
 interface FrozenShot {
   shotId: number
@@ -37,27 +38,6 @@ interface FrozenShot {
   alignmentHints?: AlignmentHints
   photoDateLabel?: string
   exifNotice?: string | null
-}
-
-function resolveNearestSpotName(lat: number, lon: number, peaks: PeakRecord[]): string {
-  let bestName = '照片拍攝點'
-  let bestDist = 800 // match known landmark within 800m
-
-  for (const preset of TAIWAN_PRESETS) {
-    const d = geoOffsetM(lat, lon, preset.lat, preset.lon).dist
-    if (d < bestDist) {
-      bestDist = d
-      bestName = preset.name
-    }
-  }
-  for (const p of peaks) {
-    const d = geoOffsetM(lat, lon, p.la, p.lo).dist
-    if (d < bestDist) {
-      bestDist = d
-      bestName = p.n
-    }
-  }
-  return bestDist > 120 && bestDist < 800 ? `${bestName}附近` : bestName
 }
 
 const DEFAULT_OPTIONS: DisplayOptions = {
@@ -78,7 +58,6 @@ export default function App() {
   const importIdRef = useRef(0)
   const [importError, setImportError] = useState<string | null>(null)
 
-  const [peaks, setPeaks] = useState<PeakRecord[]>([])
   const [options, setOptions] = useState<DisplayOptions>(DEFAULT_OPTIONS)
   const [powerSaver, setPowerSaver] = useState(false)
   const [showHudCompass, setShowHudCompass] = useState(true)
@@ -106,7 +85,7 @@ export default function App() {
   const { viewpoint, gpsStatus, gpsError, accuracyM, startLiveGps, selectPreset } =
     useGeolocation(isPaused)
   const telephoto = Boolean(frozenShot?.isImportedPhoto && frozenShot.photoHfovDeg < 20)
-  const { horizon, status: terrainStatus } = useTerrain(viewpoint, telephoto)
+  const { horizon, status: terrainStatus, sources, retry: retryTerrain } = useTerrain(viewpoint, telephoto)
   const { videoRef, status: cameraStatus, errorMsg: cameraError, startCamera, stopCamera, captureFrame } =
     useCamera({ paused: isPaused, powerSaver })
   const {
@@ -119,24 +98,29 @@ export default function App() {
     initialHeading: viewpoint.defaultHeading ?? 96,
   })
 
-  // Load compact Taiwan peaks JSON once
-  useEffect(() => {
-    let active = true
-    loadTaiwanPeaks()
-      .then((dataset) => {
-        if (active) setPeaks(dataset.peaks)
-      })
-      .catch(() => {})
-    return () => {
-      active = false
-    }
-  }, [])
+  const taiwan = inTaiwanCatalog(viewpoint.lat, viewpoint.lon)
+  const { peaks, status: peakStatus, retry: retryPeaks } = usePeaks(viewpoint, options.maxDistanceKm)
+  const spotName = useMemo(() => viewpoint.id === 'photo-exif'
+    ? photoSpotName(viewpoint.lat, viewpoint.lon, peaks)
+    : viewpoint.name, [viewpoint, peaks])
 
   // Pre-compute spatial & occlusion peak candidates ONLY when viewpoint/horizon/range changes
   const candidates = useMemo(
     () => computePeakCandidates(peaks, viewpoint, options.maxDistanceKm, horizon),
     [peaks, viewpoint, options.maxDistanceKm, horizon],
   )
+  const peakNotice = peakStatus === 'loading' ? '載入附近山頭中…'
+    : peakStatus === 'error' ? '無法載入山頭資料'
+    : peakStatus === 'partial' ? '部分山頭資料未載入'
+    : !taiwan && !candidates.length ? '範圍內沒有已收錄的山頭' : ''
+  const canRetryPeaks = peakStatus === 'error' || peakStatus === 'partial'
+  const terrainNotice = terrainStatus === 'fallback' ? '無法取得地形'
+    : terrainStatus === 'partial' ? '部分地形未載入' : ''
+  const dataNotice = [peakNotice, terrainNotice].filter(Boolean).join(' · ')
+  const retryData = canRetryPeaks || terrainNotice ? () => {
+    if (canRetryPeaks) retryPeaks()
+    if (terrainNotice) retryTerrain()
+  } : undefined
   const candidatesRef = useRef(candidates)
   const horizonRef = useRef(horizon)
   const cameraActiveRef = useRef(cameraStatus === 'active')
@@ -152,9 +136,9 @@ export default function App() {
   }, [horizon])
 
   useEffect(() => {
-    optionsRef.current = options
+    optionsRef.current = taiwan ? options : { ...options, baiyueOnly: false }
     renderRevRef.current++
-  }, [options])
+  }, [options, taiwan])
 
   useEffect(() => {
     hfovRef.current = hfovDeg
@@ -170,7 +154,7 @@ export default function App() {
     renderRevRef.current++
   }, [cameraStatus])
 
-  // Update starting heading when picking a Taiwan preset viewpoint
+  // Update starting heading when picking a preset viewpoint
   const handleSelectPreset = useCallback(
     (preset: typeof viewpoint) => {
       setSelectedLocation(true)
@@ -400,12 +384,11 @@ export default function App() {
         let notice: string
 
         if (exif?.lat !== undefined && exif?.lon !== undefined) {
-          const spotName = resolveNearestSpotName(exif.lat, exif.lon, peaks)
           setSelectedLocation(false)
           selectPreset({
             id: 'photo-exif',
-            name: spotName,
-            region: `${exif.lat.toFixed(4)}°N, ${exif.lon.toFixed(4)}°E`,
+            name: '照片拍攝點',
+            region: formatCoordinates(exif.lat, exif.lon),
             lat: exif.lat,
             lon: exif.lon,
             ele: exif.ele ?? 0,
@@ -413,7 +396,7 @@ export default function App() {
             isLiveGps: exif.ele === undefined,
           })
 
-          const parts = [`已讀取照片 GPS（${spotName}）`]
+          const parts = [`已讀取照片 GPS（${formatCoordinates(exif.lat, exif.lon)}）`]
           if (exif.headingDeg !== undefined) {
             parts.push(`方位 ${Math.round(exif.headingDeg)}°`)
           } else {
@@ -428,7 +411,7 @@ export default function App() {
           notice = parts.join(' · ')
         } else {
           const focalPart = exif?.focalLength35mm ? `（${exif.focalLength35mm}mm）` : ''
-          notice = `照片無 GPS 資訊${focalPart} · 請點上方「${viewpoint.name}」選擇拍攝點或輸入座標`
+          notice = `照片無 GPS 資訊${focalPart} · 請點上方「${spotName}」選擇拍攝點或輸入座標`
         }
 
         setFrozenShot({
@@ -450,7 +433,7 @@ export default function App() {
         setImportError('無法讀取此照片，請選擇 JPG / PNG / WebP 圖檔')
       }
     },
-    [orientationRef, peaks, selectPreset, viewpoint.name],
+    [orientationRef, selectPreset, spotName],
   )
 
   const resetManualOffset = () => {
@@ -504,7 +487,7 @@ export default function App() {
             title="切換觀測位置或 GPS"
           >
             <MapPin size={13} color="var(--accent-teal)" style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{viewpoint.name}</span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{spotName}</span>
           </button>
         </div>
 
@@ -534,6 +517,13 @@ export default function App() {
       <div className="status-stack">
         {importError && <div className="calibration-pill">{importError}</div>}
         {cameraError && <div className="calibration-pill">{cameraError}</div>}
+        {dataNotice && (
+          <div className="calibration-pill" role="status">
+            {dataNotice}
+            {!peakNotice && terrainStatus === 'fallback' && '，僅依山頭座標推估'}
+            {retryData && <button type="button" className="calibration-reset" onClick={retryData}>重試</button>}
+          </div>
+        )}
         {terrainStatus === 'loading' && (
           <div className="calibration-pill">載入地形高程稜線中…</div>
         )}
@@ -590,13 +580,15 @@ export default function App() {
             </button>
           </div>
 
-          <button
-            type="button"
-            className={`glass-pill ${options.baiyueOnly ? 'gold-active' : ''}`}
-            onClick={() => setOptions((o) => ({ ...o, baiyueOnly: !o.baiyueOnly }))}
-          >
-            僅百岳
-          </button>
+          {taiwan && (
+            <button
+              type="button"
+              className={`glass-pill ${options.baiyueOnly ? 'gold-active' : ''}`}
+              onClick={() => setOptions((o) => ({ ...o, baiyueOnly: !o.baiyueOnly }))}
+            >
+              僅百岳
+            </button>
+          )}
 
           <button
             type="button"
@@ -649,7 +641,7 @@ export default function App() {
       {/* Viewpoint & GPS Sheet */}
       {openSheet === 'viewpoint' && (
         <ViewpointSheet
-          current={viewpoint}
+          current={{ ...viewpoint, name: spotName }}
           peaks={peaks}
           gpsStatus={gpsStatus}
           gpsError={gpsError}
@@ -672,7 +664,9 @@ export default function App() {
           hfovDeg={hfovDeg}
           onChangeHfov={setHfovDeg}
           peakCount={peaks.length}
+          taiwan={taiwan}
           terrainStatus={terrainStatus}
+          sources={sources}
           onClose={() => setOpenSheet('none')}
         />
       )}
@@ -699,6 +693,10 @@ export default function App() {
           horizon={horizon}
           initialOptions={options}
           viewpoint={viewpoint}
+          spotName={spotName}
+          dataNotice={dataNotice}
+          peaksLoading={peakStatus === 'loading'}
+          onRetryData={retryData}
           onOpenViewpoint={() => setOpenSheet('viewpoint')}
           onImportAnotherPhoto={handleTriggerPhotoImport}
           onClose={() => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { formatCoordinates } from '../lib/geo'
 import { TAIWAN_PRESETS } from '../data/presets'
 import type { Viewpoint } from '../types/peak'
 
@@ -46,7 +47,7 @@ export function useGeolocation(paused: boolean) {
       setViewpoint({
         id: 'live-gps',
         name: '目前位置',
-        region: `${latitude.toFixed(4)}°N, ${longitude.toFixed(4)}°E`,
+        region: formatCoordinates(latitude, longitude),
         lat: latitude,
         lon: longitude,
         ele: typeof altitude === 'number' && Number.isFinite(altitude) ? Math.round(altitude) : 0,
@@ -58,7 +59,7 @@ export function useGeolocation(paused: boolean) {
       setGpsStatus('error')
       setGpsError(
         err.code === err.PERMISSION_DENIED
-          ? '未取得定位權限，可先選擇台灣熱門山頂模擬視野'
+          ? '未取得定位權限，可先選擇熱門展望點模擬視野'
           : '暫時無法取得 GPS 訊號',
       )
     }

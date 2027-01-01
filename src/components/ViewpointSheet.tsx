@@ -1,6 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Compass, Crosshair, MapPin, Search, X } from 'lucide-react'
-import { TAIWAN_PRESETS } from '../data/presets'
+import { PRESET_GROUPS } from '../data/presets'
+import { usePeakLookup } from '../hooks/usePeaks'
+import { formatCoordinates } from '../lib/geo'
+import { inTaiwanCatalog, peakSearchKey } from '../lib/peakIndex'
+import { loadTaiwanPeaks, lookupFile } from '../lib/peaks'
+import { findViewpoints, nearestPresetGroup, parseLatLonInput } from '../lib/viewpoints'
 import type { GpsStatus } from '../hooks/useGeolocation'
 import type { PeakRecord, Viewpoint } from '../types/peak'
 
@@ -26,16 +31,6 @@ const EXTRA_SPOTS: Viewpoint[] = [
   { id: 'spot-zhongbaping', name: '中霸坪', region: '苗栗・大小霸經典展望點', lat: 24.46301, lon: 121.25756, ele: 3385, defaultHeading: 195, defaultPitch: -1 },
 ]
 
-function parseLatLonInput(raw: string): { lat: number; lon: number } | null {
-  const nums = raw.match(/-?\d+(?:\.\d+)?/g)
-  if (!nums || nums.length < 2) return null
-  const lat = parseFloat(nums[0])
-  const lon = parseFloat(nums[1])
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null
-  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null
-  return { lat: Math.round(lat * 1e6) / 1e6, lon: Math.round(lon * 1e6) / 1e6 }
-}
-
 export function ViewpointSheet({
   current,
   peaks,
@@ -56,46 +51,30 @@ export function ViewpointSheet({
     current.id === 'photo-exif' || current.id === 'custom-coord' ? current.name : '',
   )
   const [customEle, setCustomEle] = useState(
-    (current.id === 'photo-exif' || current.id === 'custom-coord') && current.ele > 10
+    (current.id === 'photo-exif' || current.id === 'custom-coord') && !current.isLiveGps
       ? String(Math.round(current.ele))
       : '',
   )
   const [coordError, setCoordError] = useState<string | null>(null)
 
-  const searchResults = useMemo(() => {
-    const q = searchQuery.trim().replace(/台/g, '臺')
-    const qAlt = searchQuery.trim().replace(/臺/g, '台')
-    if (!q) return []
+  const [group, setGroup] = useState(() => nearestPresetGroup(current))
+  const [taiwan, setTaiwan] = useState<PeakRecord[]>([])
+  const file = lookupFile(peakSearchKey(searchQuery))
+  const { rows, searching, failed, retry } = usePeakLookup(file)
+  const local = inTaiwanCatalog(current.lat, current.lon)
 
-    const matches: Viewpoint[] = []
-    const seen = new Set<string>()
-    const matchText = (s: string) => s.includes(q) || s.includes(qAlt)
+  useEffect(() => {
+    if (local) return
+    const controller = new AbortController()
+    loadTaiwanPeaks(controller.signal).then(rows => {
+      if (!controller.signal.aborted) setTaiwan(rows)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [local])
 
-    for (const s of [...TAIWAN_PRESETS, ...EXTRA_SPOTS]) {
-      if (matchText(s.name) || matchText(s.region)) {
-        seen.add(s.name)
-        matches.push(s)
-      }
-    }
-
-    for (const p of peaks) {
-      if (matches.length >= 10) break
-      if (!matchText(p.n)) continue
-      const key = `${p.n}-${p.e}`
-      if (seen.has(key) || seen.has(p.n)) continue
-      seen.add(key)
-      matches.push({
-        id: `peak-${p.id}`,
-        name: p.n,
-        region: p.t === 'b' ? '台灣百岳' : p.t === 'x' ? '台灣小百岳' : `${p.la.toFixed(3)}°N, ${p.lo.toFixed(3)}°E`,
-        lat: p.la,
-        lon: p.lo,
-        ele: p.e,
-      })
-    }
-
-    return matches.slice(0, 8)
-  }, [searchQuery, peaks])
+  const searchResults = useMemo(() =>
+    findViewpoints(searchQuery, EXTRA_SPOTS, local ? peaks : peaks.concat(taiwan), rows ?? []),
+  [searchQuery, peaks, local, taiwan, rows])
 
   const handleApplyCoords = (e: React.FormEvent) => {
     e.preventDefault()
@@ -105,11 +84,15 @@ export function ViewpointSheet({
       return
     }
     const eleNum = parseFloat(customEle)
-    const hasEle = Number.isFinite(eleNum) && eleNum >= 0 && eleNum <= 9000
+    const hasEle = Number.isFinite(eleNum) && eleNum >= -500 && eleNum <= 9000
+    if (customEle.trim() && !hasEle) {
+      setCoordError('海拔請填入 −500 至 9,000 公尺，或留空自動查詢')
+      return
+    }
     onSelectPreset({
       id: 'custom-coord',
       name: customName.trim() || '自訂拍攝點',
-      region: `${parsed.lat.toFixed(4)}°N, ${parsed.lon.toFixed(4)}°E`,
+      region: formatCoordinates(parsed.lat, parsed.lon),
       lat: parsed.lat,
       lon: parsed.lon,
       ele: hasEle ? Math.round(eleNum) : 0,
@@ -130,7 +113,6 @@ export function ViewpointSheet({
           </button>
         </div>
 
-        {/* Instant search across all 4,400+ Taiwan peaks & famous passes/cabins */}
         <div style={{ position: 'relative', marginBottom: 12 }}>
           <Search
             size={15}
@@ -143,40 +125,39 @@ export function ViewpointSheet({
             style={{ paddingLeft: 36 }}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜尋任一台灣山頭當拍攝點（如 玉山北峰、武嶺）"
-            aria-label="搜尋台灣山頭設為拍攝點"
+            placeholder="搜尋山頭／拍攝點，如玉山、富士山、EBC"
+            aria-label="搜尋山頭或展望點設為拍攝點"
           />
         </div>
 
         {searchQuery.trim() && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
-            {searchResults.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '6px 4px' }}>
-                找不到符合的山頭，可直接於下方貼上 Google Maps 經緯度座標
-              </div>
-            ) : (
-              searchResults.map((spot) => (
-                <button
-                  key={spot.id}
-                  type="button"
-                  className="preset-card"
-                  style={{ width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
-                  onClick={() => {
-                    onSelectPreset(spot)
-                    onClose()
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <MapPin size={14} color="var(--accent-teal)" style={{ flexShrink: 0 }} />
-                    <span className="preset-name">{spot.name}</span>
-                    <span className="preset-meta">{spot.region}</span>
-                  </div>
-                  <span className="preset-meta mono" style={{ flexShrink: 0 }}>
-                    {spot.ele.toLocaleString()}m
-                  </span>
-                </button>
-              ))
-            )}
+          <div className="spot-results">
+            {searchResults.map((spot) => (
+              <button
+                key={spot.id}
+                type="button"
+                className="preset-card spot-result"
+                onClick={() => {
+                  onSelectPreset(spot)
+                  onClose()
+                }}
+              >
+                <MapPin size={14} color="var(--accent-teal)" />
+                <span className="spot-description">
+                  <span className="preset-name">{spot.name}</span>
+                  <span className="preset-meta">{spot.region}</span>
+                </span>
+                <span className="preset-meta mono">{spot.ele.toLocaleString()}m</span>
+              </button>
+            ))}
+            <div className="preset-meta" role="status">
+              {searching ? '搜尋海外山頭中…'
+                : failed ? '無法載入海外搜尋資料，可選展望點或貼上座標'
+                : !file ? '輸入至少兩個字可搜尋海外山頭'
+                : !searchResults.length ? '找不到符合的山頭，可直接貼上經緯度座標'
+                : '請選擇相機所在的位置'}
+              {failed && <button type="button" className="calibration-reset" onClick={retry}>重試搜尋</button>}
+            </div>
           </div>
         )}
 
@@ -209,12 +190,15 @@ export function ViewpointSheet({
           )}
         </button>
 
-        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8, letterSpacing: '0.04em' }}>
-          台灣熱門山頂模擬展望（或套用於匯入照片）
+        <div className="preset-groups" role="group" aria-label="熱門展望點地區">
+          {PRESET_GROUPS.map(({ name }, i) => (
+            <button type="button" key={name} aria-pressed={group === i} onClick={() => setGroup(i)}>
+              {name}
+            </button>
+          ))}
         </div>
-
         <div className="preset-grid">
-          {TAIWAN_PRESETS.map((preset) => (
+          {PRESET_GROUPS[group].spots.map((preset) => (
             <button
               key={preset.id}
               type="button"
@@ -241,7 +225,6 @@ export function ViewpointSheet({
           </div>
           <input
             type="text"
-            inputMode="decimal"
             className="coord-input mono"
             value={coordInput}
             onChange={(e) => {
@@ -262,10 +245,13 @@ export function ViewpointSheet({
             />
             <input
               type="number"
-              inputMode="numeric"
+              inputMode="decimal"
               className="coord-input mono"
               value={customEle}
-              onChange={(e) => setCustomEle(e.target.value)}
+              onChange={(e) => {
+                setCustomEle(e.target.value)
+                setCoordError(null)
+              }}
               placeholder="海拔 m"
               aria-label="海拔高度"
             />

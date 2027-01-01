@@ -506,9 +506,11 @@ function drawCapsuleLabels(
     let chosenBox: RotatedBox | null = null
     let horizPlacement: { pillX: number; pillCy: number; rect: Rect; side: 'right' | 'left' } | null = null
 
-    // If the sky is too shallow, attach the other end of the same -45° pill.
-    const below = y - tiers[0] - (totalW + halfH) * cos45 < topSafe
-    const positions = below && (distanceM > 3800 || occluded) ? [] : tiers
+    // Use the opposite end of the same -45° pill for shallow sky and for
+    // long landmark names at the right edge of narrow portrait photos.
+    const below = y - tiers[0] - (totalW + halfH) * cos45 < topSafe ||
+      (peak.landmark && x + (totalW + halfH) * cos45 > width - 8 * scale)
+    const positions = below && ((distanceM > 3800 && !peak.landmark) || occluded) ? [] : tiers
     const direction = below ? 1 : -1
     const shift = below ? totalW * cos45 : 0
     for (const tier of positions) {
@@ -554,8 +556,7 @@ function drawCapsuleLabels(
       }
     }
 
-    // Top-edge hero fallback: ONLY when an upward -45° capsule would clip past the top edge,
-    // place a crisp horizontal capsule beside the summit in open sky (never clutter lower slopes)
+    // Edge fallback when neither end of the diagonal capsule fits.
     if (chosenTopY === null && below && y >= 10 * scale && y <= bottomSafe) {
       const gap = Math.round(16 * scale)
       const cy = Math.max(Math.round(12 * scale) + halfH, Math.min(bottomSafe - halfH, y))
@@ -755,6 +756,8 @@ function drawEditorialLabels(
   const topSafe = Math.round(28 * scale)
   const bottomSafe = height - Math.round((options.showCaptionBar ? 74 : 28) * scale)
   const tiers = [24, 56, 94, 136, 178].map((t) => Math.round(t * scale))
+  const above = tiers.map(t => -t)
+  const bothSides = [...above, ...tiers]
 
   for (const item of visible) {
     const { candidate, x, y } = item
@@ -778,14 +781,18 @@ function drawEditorialLabels(
     let chosenTopY: number | null = null
     let chosenRect: Rect | null = null
 
-    const below = y - tiers[0] - boxH - 4 * scale < topSafe
-    const positions = below && (distanceM > 3800 || occluded) ? [] : tiers
-    const direction = below ? 1 : -1
-    for (const tier of positions) {
-      const topY = y + direction * tier
+    // On a crowded skyline, stagger featured labels above and below. Keep
+    // the pin and hairline on the summit when fitting the text near a crop.
+    const landmark = peak.landmark && !occluded && x >= 0 && x <= width
+    const shallow = y - tiers[0] - boxH - 4 * scale < topSafe
+    const positions = landmark ? bothSides : !shallow ? above : distanceM <= 3800 && !occluded ? tiers : []
+    const edge = 8 * scale + boxW / 2
+    const textX = landmark ? Math.max(edge, Math.min(x, width - edge)) : x
+    for (const offset of positions) {
+      const topY = y + offset
       const box: Rect = {
-        x: x - boxW * 0.5,
-        y: below ? topY + 4 * scale : topY - boxH - 4 * scale,
+        x: textX - boxW * 0.5,
+        y: offset > 0 ? topY + 4 * scale : topY - boxH - 4 * scale,
         w: boxW,
         h: boxH,
       }
@@ -793,7 +800,7 @@ function drawEditorialLabels(
         x: x - 4 * scale,
         y: Math.min(y, topY),
         w: 8 * scale,
-        h: tier + 5 * scale,
+        h: Math.abs(offset) + 5 * scale,
       }
       if (box.y < topSafe || box.x < 8 * scale || box.x + box.w > width - 8 * scale) continue
       if (y < 0 || y > bottomSafe || box.y + box.h > bottomSafe) continue
@@ -836,7 +843,8 @@ function drawEditorialLabels(
     ctx.save()
     ctx.globalAlpha = occluded ? 0.48 : 0.96
 
-    // Gradient vertical hairline rising from summit
+    // Gradient hairline from the summit towards the selected label.
+    const direction = chosenTopY > y ? 1 : -1
     const lineGrad = ctx.createLinearGradient(x, y + direction * 5 * scale, x, chosenTopY)
     lineGrad.addColorStop(0, 'rgba(244, 246, 247, 0.25)')
     lineGrad.addColorStop(1, 'rgba(244, 246, 247, 0.88)')
@@ -877,7 +885,7 @@ function drawEditorialLabels(
     ctx.fillStyle = '#f8fafb'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'bottom'
-    ctx.fillText(displayName, x, nameY)
+    ctx.fillText(displayName, textX, nameY)
 
     // Tiny gold diamond beside Baiyue peaks
     if (peak.t === 'b') {
@@ -895,13 +903,25 @@ function drawEditorialLabels(
       ctx.fillStyle = 'rgba(235, 242, 246, 0.84)'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'bottom'
-      ctx.fillText(metaText, x, textBottom)
+      ctx.fillText(metaText, textX, textBottom)
     }
 
     ctx.restore()
   }
 
   return placed
+}
+
+/** Keep the caption consistent with the camera height used for projection. */
+export function captionLocation(viewpoint?: Viewpoint, eyeEle?: number) {
+  if (!viewpoint) return ''
+  const { id, ele, name, isLiveGps } = viewpoint
+  // Some EXIF readings put the camera hundreds of metres below the terrain.
+  // Label the estimate explicitly. Never overwrite a manual height.
+  if (eyeEle !== undefined && (isLiveGps || (id === 'photo-exif' && eyeEle > ele + 100))) {
+    return `${name} 約${formatElevation(eyeEle)}`
+  }
+  return isLiveGps && ele === 0 ? name : `${name} ${formatElevation(ele)}`
 }
 
 /** Draw clean minimal editorial footer watermark (ONLY when showCaptionBar is true; zero HUD clutter) */
@@ -917,13 +937,7 @@ function drawEditorialCaptionBar(
 ) {
   const padX = Math.round(18 * scale)
   const brand = '望山'
-  const effectiveEle =
-    viewpoint && viewpoint.ele > 10 ? viewpoint.ele : fallbackEleM && fallbackEleM > 10 ? fallbackEleM : 0
-  const locOnly = viewpoint
-    ? effectiveEle > 10
-      ? `${viewpoint.name} ${formatElevation(effectiveEle)}`
-      : viewpoint.name
-    : ''
+  const locOnly = captionLocation(viewpoint, fallbackEleM)
   const now = new Date()
   const dateStr =
     dateLabel ??
@@ -1001,11 +1015,27 @@ function drawEditorialCaptionBar(
     ctx.fillStyle = 'rgba(244, 246, 247, 0.78)'
     ctx.fillText(dateStr, width - padX, row1Y)
 
-    if (locOnly) {
+    const azWidth = ctx.measureText(azStr).width
+    if (locOnly && viewpoint) {
       ctx.textAlign = 'left'
       ctx.font = locFont
       ctx.fillStyle = 'rgba(244, 246, 247, 0.74)'
-      ctx.fillText(locOnly, padX, row2Y)
+      // Long international names can run into the bearing. Preserve the
+      // altitude and truncate at a Unicode code point, even for emoji.
+      const room = width - 2 * padX - azWidth - 10 * scale
+      let label = locOnly
+      if (ctx.measureText(label).width > room) {
+        const name = Array.from(viewpoint.name)
+        const suffix = '…' + locOnly.slice(viewpoint.name.length)
+        let lo = 0, hi = name.length
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2)
+          if (ctx.measureText(name.slice(0, mid).join('') + suffix).width <= room) lo = mid
+          else hi = mid - 1
+        }
+        label = name.slice(0, lo).join('') + suffix
+      }
+      if (room > 0) ctx.fillText(label, padX, row2Y, room)
     }
 
     ctx.textAlign = 'right'
@@ -1069,7 +1099,8 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
 
     const pt = projectToScreen(c.bearingDeg, c.elevAngleDeg, projection, width, height)
     if (!pt.inFront) continue
-    if (pt.x < -12 || pt.x > width + 12 || pt.y < -12 || pt.y > height + 12) continue
+    // A side label may fit even when its summit is outside the selected crop.
+    if (pt.x < 0 || pt.x > width || pt.y < 0 || pt.y > height) continue
 
     visible.push({ candidate: c, x: pt.x, y: pt.y })
   }

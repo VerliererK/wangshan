@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { projectToScreen } from '../src/lib/renderer.ts'
+import { projectToScreen, renderPeakScene } from '../src/lib/renderer.ts'
 
 const camera = { headingDeg: 350, pitchDeg: 0, rollDeg: 0, hfovDeg: 90 }
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8)
@@ -26,4 +26,19 @@ test('pitch affects horizontal perspective and rejects rays behind camera', () =
   const p = projectToScreen(20, 0, tilted, 800, 600)
   close(p.x, 400 + 400 * Math.sqrt(2 / 3))
   assert.equal(projectToScreen(350, -50, tilted, 800, 600).inFront, false)
+})
+
+test('a summit just outside a square crop cannot leave a side label in the export', () => {
+  const candidates = [[35.5, 0], [304.5, 0], [350, 45.5], [350, -45.5]].map(([bearingDeg, elevAngleDeg]) => ({
+    peak: { id: 'cima', n: 'Cima Grande', e: 2999, landmark: true },
+    bearingDeg, elevAngleDeg, distanceM: 2016, occluded: false,
+  }))
+  const ctx = { clearRect() {}, measureText() { assert.fail('outside labels should be culled before layout') } }
+  for (const style of ['capsule', 'editorial']) {
+    const placed = renderPeakScene({
+      ctx, width: 400, height: 400, projection: camera, candidates,
+      horizon: null, paintBackdrop: false, options: { style },
+    })
+    assert.deepEqual(placed, [])
+  }
 })

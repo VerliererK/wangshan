@@ -1,6 +1,13 @@
 import { BatteryCharging, X } from 'lucide-react'
 import type { TerrainStatus } from '../hooks/useTerrain'
-import type { DisplayOptions } from '../types/peak'
+import { overseasPeakCount } from '../lib/peaks'
+import type { DisplayOptions, TerrainSource } from '../types/peak'
+
+const terrainNames: Record<TerrainSource, string> = {
+  taiwan: '內政部 20 m DTM',
+  southTyrol: '南蒂羅爾 10 m 網格',
+  terrarium: 'Terrarium',
+}
 
 interface SettingsSheetProps {
   options: DisplayOptions
@@ -12,7 +19,9 @@ interface SettingsSheetProps {
   hfovDeg: number
   onChangeHfov: (deg: number) => void
   peakCount: number
+  taiwan: boolean
   terrainStatus: TerrainStatus
+  sources: TerrainSource[]
   onClose: () => void
 }
 
@@ -26,7 +35,9 @@ export function SettingsSheet({
   hfovDeg,
   onChangeHfov,
   peakCount,
+  taiwan,
   terrainStatus,
+  sources,
   onClose,
 }: SettingsSheetProps) {
   const toggle = (key: keyof DisplayOptions) => {
@@ -174,24 +185,26 @@ export function SettingsSheet({
             paddingTop: 10,
             borderTop: '1px solid rgba(255,255,255,0.08)',
             display: 'flex',
+            flexWrap: 'wrap',
+            gap: '4px 12px',
             justifyContent: 'space-between',
             fontSize: 11.5,
             color: 'var(--text-muted)',
           }}
         >
-          <span>台灣山頭庫：{peakCount.toLocaleString()} 座</span>
+          <span>{taiwan ? '台灣山頭庫' : '海外分區已載入'} {peakCount.toLocaleString()} 座</span>
           <span>
-            地形高程：
-            {terrainStatus === 'ready'
-              ? 'DEM 已載入'
-              : terrainStatus === 'loading'
-                ? '載入中…'
-                : '預估模式'}
+            {terrainStatus === 'loading' ? '地形載入中…'
+              : !sources.length ? '僅依山頂座標推估'
+              : '已載入 ' + sources.map(s => terrainNames[s]).join('、')}
+            {terrainStatus === 'partial' && '（部分缺圖）'}
           </span>
         </div>
         <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
-          地形採用內政部 2025 年 20 公尺地形模型（政府資料開放授權條款第 1 版），經分級取樣及內插，缺圖時使用 Terrarium。
-          山頭座標 © OpenStreetMap contributors（ODbL）。
+          海外山頭庫共 {overseasPeakCount.toLocaleString()} 座，依拍攝位置載入。
+          山頭座標 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>（ODbL）。
+          台灣地形採用內政部 2025 年 20 公尺地形模型（政府資料開放授權條款第 1 版），經分級取樣及內插。
+          海外與缺圖區域採用 Terrarium，三尖峰和 Seceda 近景使用南蒂羅爾地形資料（CC0）。
         </div>
       </div>
     </div>

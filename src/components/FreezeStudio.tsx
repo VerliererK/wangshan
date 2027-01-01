@@ -23,6 +23,7 @@ import {
   resolveExportDimensions,
 } from '../lib/exporter'
 import { normalizeDeg } from '../lib/geo'
+import { inTaiwanCatalog } from '../lib/peakIndex'
 import type { AlignmentHints, AlignmentSolution } from '../lib/photoAlignment'
 import { renderPeakScene } from '../lib/renderer'
 import type {
@@ -86,6 +87,10 @@ interface FreezeStudioProps {
   horizon: HorizonData | null
   initialOptions: DisplayOptions
   viewpoint: Viewpoint
+  spotName: string
+  dataNotice: string
+  peaksLoading: boolean
+  onRetryData?: () => void
   onOpenViewpoint?: () => void
   onImportAnotherPhoto?: () => void
   onClose: () => void
@@ -109,6 +114,10 @@ export function FreezeStudio({
   horizon,
   initialOptions,
   viewpoint,
+  spotName,
+  dataNotice,
+  peaksLoading,
+  onRetryData,
   onOpenViewpoint,
   onImportAnotherPhoto,
   onClose,
@@ -130,6 +139,10 @@ export function FreezeStudio({
     showCaptionBar: true,
     showRidgeline: isImportedPhoto ? true : initialOptions.showRidgeline,
   }))
+  // Resolving a name from a late cell must not restart alignment or undo a drag.
+  const captionSpot = useMemo(() => ({ ...viewpoint, name: spotName }), [viewpoint, spotName])
+  const taiwan = inTaiwanCatalog(viewpoint.lat, viewpoint.lon)
+  const renderOptions = useMemo(() => taiwan ? options : { ...options, baiyueOnly: false }, [options, taiwan])
   const [headingOffset, setHeadingOffset] = useState(0)
   const [pitchOffset, setPitchOffset] = useState(0)
   const [rollOffset, setRollOffset] = useState(0)
@@ -228,11 +241,11 @@ export function FreezeStudio({
         hfovDeg,
       },
       ...scene,
-      options,
+      options: renderOptions,
       hiddenPeakIds,
       paintBackdrop: !photoCanvas,
       photoSource: photoCanvas,
-      viewpoint,
+      viewpoint: captionSpot,
       dateLabel: photoDateLabel,
     })
   }, [
@@ -244,10 +257,10 @@ export function FreezeStudio({
     srcW,
     srcH,
     scene,
-    options,
+    renderOptions,
     hiddenPeakIds,
     photoCanvas,
-    viewpoint,
+    captionSpot,
     photoDateLabel,
   ])
 
@@ -372,9 +385,9 @@ export function FreezeStudio({
           rollDeg: currentRoll,
         },
         ...scene,
-        options,
+        options: renderOptions,
         hiddenPeakIds,
-        viewpoint,
+        viewpoint: captionSpot,
         dateLabel: photoDateLabel,
       })
       setToast(res.method === 'share' ? '已開啟系統分享' : '已儲存高清無雜訊圖檔')
@@ -399,7 +412,7 @@ export function FreezeStudio({
 
   const angles = `方位 ${Math.round(currentHeading)}° · 仰角 ${currentPitch >= 0 ? '+' : ''}${currentPitch.toFixed(1)}° · 視角 ${currentPhotoHfov.toFixed(1)}°`
   let hintText = toast ?? `${angles} · ${visibleBands ? '已對齊近景' : '拖曳微調'}`
-  if (terrainStatus === 'fallback' && photoCanvas) hintText = '無法取得地形 · 請手動微調'
+  if (terrainStatus === 'fallback' && photoCanvas && !toast) hintText = '請手動微調 · ' + angles
   if (terrainStatus === 'loading') hintText = '正在載入此座標的地形稜線…'
   if (alignment.running) hintText = '正在比對照片與地形稜線…'
 
@@ -432,7 +445,7 @@ export function FreezeStudio({
             >
               <MapPin size={13} color="var(--accent-teal)" style={{ flexShrink: 0 }} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {viewpoint.name}
+                {spotName}
               </span>
             </button>
           )}
@@ -503,7 +516,15 @@ export function FreezeStudio({
       </div>
 
       <div className="studio-controls">
-        <div className="studio-hint-bar" role="status">{hintText}</div>
+        <div className="studio-hint-bar" role="status">
+          {dataNotice && (
+            <div>
+              {dataNotice}
+              {onRetryData && <button type="button" className="calibration-reset" onClick={onRetryData}>重試</button>}
+            </div>
+          )}
+          <div className="studio-hint-text">{hintText}</div>
+        </div>
         {/* Aspect Ratio Strip */}
         <div className="control-strip" role="group" aria-label="輸出比例">
           {ASPECT_PRESETS.map((preset) => (
@@ -569,13 +590,15 @@ export function FreezeStudio({
           >
             距離
           </button>
-          <button
-            type="button"
-            className={`chip-btn ${options.baiyueOnly ? 'teal-active' : ''}`}
-            onClick={() => updateOption('baiyueOnly', !options.baiyueOnly)}
-          >
-            僅百岳
-          </button>
+          {taiwan && (
+            <button
+              type="button"
+              className={`chip-btn ${options.baiyueOnly ? 'teal-active' : ''}`}
+              onClick={() => updateOption('baiyueOnly', !options.baiyueOnly)}
+            >
+              僅百岳
+            </button>
+          )}
           <button
             type="button"
             className={`chip-btn ${options.showCaptionBar ? 'teal-active' : ''}`}
@@ -632,10 +655,10 @@ export function FreezeStudio({
           <button
             type="button"
             className="btn-primary"
-            disabled={exporting}
+            disabled={exporting || peaksLoading}
             onClick={handleExport}
           >
-            {exporting ? (
+            {peaksLoading ? '正在載入山頭…' : exporting ? (
               <>
                 <Check size={17} />
                 正在合成高清圖…
