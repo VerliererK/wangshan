@@ -1,11 +1,12 @@
-import { useState } from 'react'
-import { Compass, Crosshair, MapPin, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Compass, Crosshair, MapPin, Search, X } from 'lucide-react'
 import { TAIWAN_PRESETS } from '../data/presets'
 import type { GpsStatus } from '../hooks/useGeolocation'
-import type { Viewpoint } from '../types/peak'
+import type { PeakRecord, Viewpoint } from '../types/peak'
 
 interface ViewpointSheetProps {
   current: Viewpoint
+  peaks: PeakRecord[]
   gpsStatus: GpsStatus
   gpsError: string | null
   accuracyM: number | null
@@ -13,6 +14,16 @@ interface ViewpointSheetProps {
   onSelectPreset: (preset: Viewpoint) => void
   onClose: () => void
 }
+
+/** Famous non-peak trailheads, passes, and alpine cabins hikers frequently shoot from */
+const EXTRA_SPOTS: Viewpoint[] = [
+  { id: 'spot-wuling', name: '武嶺', region: '南投・台14甲最高點', lat: 24.13706, lon: 121.27572, ele: 3275 },
+  { id: 'spot-tataka', name: '塔塔加鞍部', region: '南投・玉山登山口', lat: 23.47406, lon: 120.90493, ele: 2610 },
+  { id: 'spot-paiyun', name: '排雲山莊', region: '南投・玉山步道', lat: 23.46654, lon: 120.94980, ele: 3402 },
+  { id: 'spot-tianchi', name: '天池山莊', region: '南投・能高越嶺', lat: 24.04682, lon: 121.27971, ele: 2860 },
+  { id: 'spot-jiaming', name: '嘉明湖避難山屋', region: '臺東・向陽山腰', lat: 23.28562, lon: 121.00638, ele: 3350 },
+  { id: 'spot-yushan-n', name: '玉山北峰氣象站', region: '南投・玉山群峰展望', lat: 23.48757, lon: 120.95950, ele: 3858, defaultHeading: 182, defaultPitch: -5 },
+]
 
 function parseLatLonInput(raw: string): { lat: number; lon: number } | null {
   const nums = raw.match(/-?\d+(?:\.\d+)?/g)
@@ -26,6 +37,7 @@ function parseLatLonInput(raw: string): { lat: number; lon: number } | null {
 
 export function ViewpointSheet({
   current,
+  peaks,
   gpsStatus,
   gpsError,
   accuracyM,
@@ -33,6 +45,7 @@ export function ViewpointSheet({
   onSelectPreset,
   onClose,
 }: ViewpointSheetProps) {
+  const [searchQuery, setSearchQuery] = useState('')
   const [coordInput, setCoordInput] = useState(
     current.id === 'photo-exif' || current.id === 'custom-coord'
       ? `${current.lat.toFixed(5)}, ${current.lon.toFixed(5)}`
@@ -47,6 +60,41 @@ export function ViewpointSheet({
       : '',
   )
   const [coordError, setCoordError] = useState<string | null>(null)
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().replace(/台/g, '臺')
+    const qAlt = searchQuery.trim().replace(/臺/g, '台')
+    if (!q) return []
+
+    const matches: Viewpoint[] = []
+    const seen = new Set<string>()
+    const matchText = (s: string) => s.includes(q) || s.includes(qAlt)
+
+    for (const s of [...TAIWAN_PRESETS, ...EXTRA_SPOTS]) {
+      if (matchText(s.name) || matchText(s.region)) {
+        seen.add(s.name)
+        matches.push(s)
+      }
+    }
+
+    for (const p of peaks) {
+      if (matches.length >= 10) break
+      if (!matchText(p.n)) continue
+      const key = `${p.n}-${p.e}`
+      if (seen.has(key) || seen.has(p.n)) continue
+      seen.add(key)
+      matches.push({
+        id: `peak-${p.id}`,
+        name: p.n,
+        region: p.t === 'b' ? '台灣百岳' : p.t === 'x' ? '台灣小百岳' : `${p.la.toFixed(3)}°N, ${p.lo.toFixed(3)}°E`,
+        lat: p.la,
+        lon: p.lo,
+        ele: p.e,
+      })
+    }
+
+    return matches.slice(0, 8)
+  }, [searchQuery, peaks])
 
   const handleApplyCoords = (e: React.FormEvent) => {
     e.preventDefault()
@@ -80,6 +128,56 @@ export function ViewpointSheet({
             <X size={18} />
           </button>
         </div>
+
+        {/* Instant search across all 4,400+ Taiwan peaks & famous passes/cabins */}
+        <div style={{ position: 'relative', marginBottom: 12 }}>
+          <Search
+            size={15}
+            color="var(--text-muted)"
+            style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
+          />
+          <input
+            type="search"
+            className="coord-input"
+            style={{ paddingLeft: 36 }}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="搜尋任一台灣山頭當拍攝點（如 玉山北峰、武嶺）"
+            aria-label="搜尋台灣山頭設為拍攝點"
+          />
+        </div>
+
+        {searchQuery.trim() && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
+            {searchResults.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '6px 4px' }}>
+                找不到符合的山頭，可直接於下方貼上 Google Maps 經緯度座標
+              </div>
+            ) : (
+              searchResults.map((spot) => (
+                <button
+                  key={spot.id}
+                  type="button"
+                  className="preset-card"
+                  style={{ width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+                  onClick={() => {
+                    onSelectPreset(spot)
+                    onClose()
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <MapPin size={14} color="var(--accent-teal)" style={{ flexShrink: 0 }} />
+                    <span className="preset-name">{spot.name}</span>
+                    <span className="preset-meta">{spot.region}</span>
+                  </div>
+                  <span className="preset-meta mono" style={{ flexShrink: 0 }}>
+                    {spot.ele.toLocaleString()}m
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
 
         <button
           type="button"

@@ -636,6 +636,7 @@ export default function App() {
       {openSheet === 'viewpoint' && (
         <ViewpointSheet
           current={viewpoint}
+          peaks={peaks}
           gpsStatus={gpsStatus}
           gpsError={gpsError}
           accuracyM={accuracyM}

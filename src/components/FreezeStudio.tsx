@@ -89,9 +89,11 @@ export function FreezeStudio({
   const [headingOffset, setHeadingOffset] = useState(0)
   const [pitchOffset, setPitchOffset] = useState(0)
   const [rollOffset, setRollOffset] = useState(0)
-  const [fovScale, setFovScale] = useState(1)
+  const [photoHfov, setPhotoHfov] = useState(() =>
+    Math.max(14, Math.min(105, Math.round(initialPhotoHfovDeg * 2) / 2)),
+  )
   const [hiddenPeakIds, setHiddenPeakIds] = useState<Set<string>>(() => new Set())
-  const [showCalibrateSliders, setShowCalibrateSliders] = useState(false)
+  const [showCalibrateSliders, setShowCalibrateSliders] = useState(isImportedPhoto)
   const [frameSize, setFrameSize] = useState({ w: 320, h: 520 })
   const [exporting, setExporting] = useState(false)
   const [toast, setToast] = useState<string | null>(exifNotice)
@@ -101,7 +103,7 @@ export function FreezeStudio({
   const currentHeading = normalizeDeg(initialHeadingDeg + headingOffset)
   const currentPitch = Math.max(-45, Math.min(55, initialPitchDeg + pitchOffset))
   const currentRoll = Math.max(-18, Math.min(18, initialRollDeg + rollOffset))
-  const currentPhotoHfov = Math.max(18, Math.min(112, initialPhotoHfovDeg * fovScale))
+  const currentPhotoHfov = Math.max(14, Math.min(105, photoHfov))
 
   const updateOption = useCallback(
     <K extends keyof DisplayOptions>(key: K, val: DisplayOptions[K]) => {
@@ -190,7 +192,7 @@ export function FreezeStudio({
 
   // Single-finger drag to micro-align, two-finger pinch to scale FOV, tap label to hide
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
-  const pinchStartRef = useRef<{ dist: number; fovScale: number } | null>(null)
+  const pinchStartRef = useRef<{ dist: number; photoHfov: number } | null>(null)
   const tapCandidateRef = useRef<{
     pointerId: number
     startX: number
@@ -205,7 +207,7 @@ export function FreezeStudio({
       const pts = Array.from(pointersRef.current.values())
       pinchStartRef.current = {
         dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
-        fovScale,
+        photoHfov,
       }
       if (tapCandidateRef.current) tapCandidateRef.current.moved = true
     } else if (pointersRef.current.size === 1) {
@@ -229,8 +231,8 @@ export function FreezeStudio({
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
       if (dist > 10 && pinchStartRef.current.dist > 10) {
         const ratio = pinchStartRef.current.dist / dist
-        const clamped = Math.max(0.45, Math.min(1.65, pinchStartRef.current.fovScale * ratio))
-        setFovScale(Math.round(clamped * 100) / 100)
+        const clamped = Math.max(14, Math.min(105, pinchStartRef.current.photoHfov * ratio))
+        setPhotoHfov(Math.round(clamped * 2) / 2)
       }
       return
     }
@@ -323,11 +325,12 @@ export function FreezeStudio({
     }
   }
 
+  const defaultClampedHfov = Math.max(14, Math.min(105, Math.round(initialPhotoHfovDeg * 2) / 2))
   const hasAlignmentEdit =
     Math.abs(headingOffset) > 0.1 ||
     Math.abs(pitchOffset) > 0.1 ||
     Math.abs(rollOffset) > 0.1 ||
-    Math.abs(fovScale - 1) > 0.01
+    Math.abs(photoHfov - defaultClampedHfov) > 0.4
 
   const canNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function'
@@ -335,7 +338,16 @@ export function FreezeStudio({
   const hintText =
     terrainStatus === 'loading'
       ? '正在載入此座標的地形稜線…'
-      : toast ?? '拖曳對齊稜線 · 雙指縮放視角 · 點山名可單獨隱藏'
+      : toast ??
+        `方位 ${Math.round(currentHeading)}° · 仰角 ${currentPitch >= 0 ? '+' : ''}${currentPitch.toFixed(1)}° · 廣角 ${currentPhotoHfov.toFixed(0)}° · 拖曳微調`
+
+  const lensPresets = [
+    { label: '超廣', fov: 88 },
+    { label: '手機', fov: 68 },
+    { label: '標準', fov: 46 },
+    { label: '中長焦', fov: 34 },
+    { label: '長焦', fov: 22 },
+  ]
 
   return (
     <section className="studio-overlay" aria-label="IG 質感出圖編輯器">
@@ -392,7 +404,7 @@ export function FreezeStudio({
                 setHeadingOffset(0)
                 setPitchOffset(0)
                 setRollOffset(0)
-                setFovScale(1)
+                setPhotoHfov(defaultClampedHfov)
               }}
               title="重置微調對齊"
             >
@@ -501,6 +513,19 @@ export function FreezeStudio({
 
         {showCalibrateSliders && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 4px' }}>
+            <div className="control-strip" role="group" aria-label="焦段快速切換">
+              {lensPresets.map((lp) => (
+                <button
+                  key={lp.label}
+                  type="button"
+                  className={`chip-btn ${Math.abs(currentPhotoHfov - lp.fov) <= 4 ? 'teal-active' : ''}`}
+                  style={{ padding: '4px 9px', fontSize: 11.5 }}
+                  onClick={() => setPhotoHfov(lp.fov)}
+                >
+                  {lp.label} <span className="mono">{lp.fov}°</span>
+                </button>
+              ))}
+            </div>
             <div
               style={{
                 display: 'flex',
@@ -514,15 +539,15 @@ export function FreezeStudio({
               <span>鏡頭廣角 (FOV)</span>
               <input
                 type="range"
-                min={0.45}
-                max={1.65}
-                step={0.01}
-                value={fovScale}
-                onChange={(e) => setFovScale(parseFloat(e.target.value))}
+                min={14}
+                max={105}
+                step={0.5}
+                value={currentPhotoHfov}
+                onChange={(e) => setPhotoHfov(parseFloat(e.target.value))}
                 style={{ flex: 1, maxWidth: 220 }}
               />
-              <span className="mono" style={{ width: 44, textAlign: 'right' }}>
-                {Math.round(currentPhotoHfov)}°
+              <span className="mono" style={{ width: 46, textAlign: 'right' }}>
+                {currentPhotoHfov.toFixed(1)}°
               </span>
             </div>
             <div
@@ -545,7 +570,7 @@ export function FreezeStudio({
                 onChange={(e) => setRollOffset(parseFloat(e.target.value))}
                 style={{ flex: 1, maxWidth: 220 }}
               />
-              <span className="mono" style={{ width: 44, textAlign: 'right' }}>
+              <span className="mono" style={{ width: 46, textAlign: 'right' }}>
                 {currentRoll > 0 ? `+${currentRoll.toFixed(1)}` : currentRoll.toFixed(1)}°
               </span>
             </div>
