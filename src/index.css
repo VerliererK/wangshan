@@ -414,7 +414,8 @@ button:disabled {
 .sheet-panel {
   width: 100%;
   max-width: 540px;
-  max-height: 78dvh;
+  max-height: 82dvh;
+  overflow-x: hidden;
   overflow-y: auto;
   border-radius: 22px 22px 0 0;
   background: #12191f;
@@ -422,6 +423,66 @@ button:disabled {
   border-bottom: none;
   padding: 14px 18px calc(22px + var(--safe-bottom));
   box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.55);
+}
+
+.coord-form {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.coord-row-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px;
+  gap: 8px;
+  width: 100%;
+}
+
+.coord-input {
+  width: 100%;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: var(--text-primary);
+  /* 16px prevents iOS Safari auto-zoom & horizontal pan on focus */
+  font-size: 16px;
+  line-height: 1.25;
+}
+
+.coord-input::placeholder {
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.coord-input:focus {
+  outline: none;
+  border-color: rgba(45, 212, 191, 0.65);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.coord-submit-btn {
+  width: 100%;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid rgba(45, 212, 191, 0.5);
+  background: rgba(45, 212, 191, 0.16);
+  color: #e9fffa;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.coord-submit-btn:active {
+  transform: scale(0.985);
+  background: rgba(45, 212, 191, 0.25);
 }
 
 .sheet-handle {

@@ -135,87 +135,45 @@ export function ViewpointSheet({
           ))}
         </div>
 
-        <form
-          onSubmit={handleApplyCoords}
-          style={{
-            marginTop: 16,
-            paddingTop: 14,
-            borderTop: '1px solid var(--border-hairline)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-          }}
-        >
+        <form onSubmit={handleApplyCoords} className="coord-form">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)' }}>
-            <Compass size={13} color="var(--accent-teal)" />
-            <span>自訂座標（可直接貼上 Google Maps 經緯度，海拔留空會自動查地形高程）</span>
+            <Compass size={13} color="var(--accent-teal)" style={{ flexShrink: 0 }} />
+            <span>自訂座標（可貼上 Google Maps 經緯度，海拔留空自動查地形）</span>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            type="text"
+            inputMode="decimal"
+            className="coord-input mono"
+            value={coordInput}
+            onChange={(e) => {
+              setCoordInput(e.target.value)
+              setCoordError(null)
+            }}
+            placeholder="緯度, 經度（如 24.06117, 121.27962）"
+            aria-label="自訂經緯度座標"
+          />
+          <div className="coord-row-two">
             <input
               type="text"
-              inputMode="decimal"
-              value={coordInput}
-              onChange={(e) => {
-                setCoordInput(e.target.value)
-                setCoordError(null)
-              }}
-              placeholder="緯度, 經度（如 24.06117, 121.27962）"
-              aria-label="自訂經緯度座標"
-              style={{
-                flex: 1,
-                background: 'rgba(255,255,255,0.06)',
-                border: '1px solid var(--border-hairline)',
-                borderRadius: 10,
-                padding: '9px 11px',
-                color: 'var(--text-primary)',
-                fontSize: 13,
-                fontFamily: 'var(--font-mono)',
-              }}
-            />
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              type="text"
+              className="coord-input"
               value={customName}
               onChange={(e) => setCustomName(e.target.value)}
-              placeholder="地點名稱（選填，如 奇萊南峰）"
+              placeholder="地點名稱（選填）"
               aria-label="地點名稱"
-              style={{
-                flex: 1,
-                background: 'rgba(255,255,255,0.06)',
-                border: '1px solid var(--border-hairline)',
-                borderRadius: 10,
-                padding: '8px 11px',
-                color: 'var(--text-primary)',
-                fontSize: 13,
-              }}
             />
             <input
               type="number"
               inputMode="numeric"
+              className="coord-input mono"
               value={customEle}
               onChange={(e) => setCustomEle(e.target.value)}
               placeholder="海拔 m"
               aria-label="海拔高度"
-              style={{
-                width: 92,
-                background: 'rgba(255,255,255,0.06)',
-                border: '1px solid var(--border-hairline)',
-                borderRadius: 10,
-                padding: '8px 10px',
-                color: 'var(--text-primary)',
-                fontSize: 13,
-                fontFamily: 'var(--font-mono)',
-              }}
             />
-            <button
-              type="submit"
-              className="glass-pill active"
-              style={{ padding: '0 14px', height: 36, flexShrink: 0 }}
-            >
-              套用
-            </button>
           </div>
+          <button type="submit" className="coord-submit-btn">
+            套用自訂座標
+          </button>
           {coordError && (
             <div style={{ fontSize: 12, color: '#f3a683' }}>{coordError}</div>
           )}
