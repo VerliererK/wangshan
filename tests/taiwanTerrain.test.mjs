@@ -109,6 +109,20 @@ test('near and far shells cannot use the summit itself or terrain behind it', ()
   assert.equal(isPeakOccluded(h, 0, 8, 20000), true)
 })
 
+test('empty rays cannot create coastline cliffs or turn a missing peak profile into a tower', () => {
+  const band = Float32Array.of(4, -45, 6, 8)
+  assert.equal(sampleHorizonBand(band, 90, 0), 4)
+  assert.equal(sampleHorizonBand(band, 90, 45), -45)
+  assert.equal(sampleHorizonBand(band, 90, 135), -45)
+  assert.equal(sampleHorizonBand(band, 90, 315), 6)
+  const candidates = computePeakCandidates([
+    { id: 'near', la: 24.005, lo: 121, e: 1400 },
+    { id: 'far', la: 24.05, lo: 121, e: 1600 },
+  ], { lat: 24, lon: 121, ele: 1000 }, 80,
+  { eyeEle: 1000, stepDeg: 90, maxAngles: new Float32Array(4).fill(-45) })
+  assert.equal(candidates.find(c => c.peak.id === 'far').occluded, false)
+})
+
 test('worker traces near spires, distant blockers and monotonic shells on real tiles', async t => {
   const worker = {}
   globalThis.self = worker

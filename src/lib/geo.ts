@@ -88,6 +88,10 @@ export function sampleHorizonBand(band: Float32Array, stepDeg: number, bearingDe
   const i0 = Math.floor(exact) % bins
   const i1 = (i0 + 1) % bins
   const frac = exact - Math.floor(exact)
+  // -45° marks an empty ray. Interpolating toward that sentinel would draw
+  // a steep artificial cliff at the coastline or the edge of a missing tile.
+  if (frac === 0) return band[i0]
+  if (band[i0] <= -44 || band[i1] <= -44) return -45
   return band[i0] * (1 - frac) + band[i1] * frac
 }
 
@@ -180,13 +184,13 @@ export function computePeakCandidates(
     })
   }
 
-  // Steep near-field rock spires (e.g. 大霸尖山, 小霸尖山) are rounded down by 30m DEM grids;
+  // Steep near-field rock spires (e.g. 大霸尖山, 小霸尖山) can be rounded down by DEM grids;
   // occlude distant peaks sitting directly behind a close visible tower's solid rock profile.
   if (horizon) {
     const foregroundTowers = result.filter((c) => {
       if (c.occluded || c.distanceM >= 2500) return false
       const demAngle = sampleHorizonBand(horizon.maxAngles, horizon.stepDeg, c.bearingDeg)
-      return c.elevAngleDeg > demAngle + 0.6
+      return demAngle > -44 && c.elevAngleDeg > demAngle + 0.6
     })
 
     if (foregroundTowers.length > 0) {
