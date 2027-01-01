@@ -4,29 +4,57 @@ import {
   Camera,
   CameraOff,
   Compass,
+  ImagePlus,
   MapPin,
   SlidersHorizontal,
 } from 'lucide-react'
 import { FreezeStudio } from './components/FreezeStudio'
 import { SettingsSheet } from './components/SettingsSheet'
 import { ViewpointSheet } from './components/ViewpointSheet'
+import { TAIWAN_PRESETS } from './data/presets'
 import { useCamera } from './hooks/useCamera'
 import { useGeolocation } from './hooks/useGeolocation'
 import { useOrientation } from './hooks/useOrientation'
 import { useTerrain } from './hooks/useTerrain'
+import { estimatePhotoHfovDeg, loadPhotoFile } from './lib/exif'
 import { viewportHfovToPhotoHfov } from './lib/exporter'
-import { cardinalZh, computePeakCandidates, normalizeDeg } from './lib/geo'
+import { cardinalZh, computePeakCandidates, geoOffsetM, normalizeDeg } from './lib/geo'
 import { loadTaiwanPeaks } from './lib/peaks'
 import { renderPeakScene } from './lib/renderer'
 import type { DisplayOptions, PeakRecord } from './types/peak'
 
 interface FrozenShot {
+  shotId: number
   photoCanvas: HTMLCanvasElement | null
   fallbackSrcSize: { width: number; height: number }
   photoHfovDeg: number
   headingDeg: number
   pitchDeg: number
   rollDeg: number
+  isImportedPhoto?: boolean
+  photoDateLabel?: string
+  exifNotice?: string | null
+}
+
+function resolveNearestSpotName(lat: number, lon: number, peaks: PeakRecord[]): string {
+  let bestName = '照片拍攝點'
+  let bestDist = 800 // match known landmark within 800m
+
+  for (const preset of TAIWAN_PRESETS) {
+    const d = geoOffsetM(lat, lon, preset.lat, preset.lon).dist
+    if (d < bestDist) {
+      bestDist = d
+      bestName = preset.name
+    }
+  }
+  for (const p of peaks) {
+    const d = geoOffsetM(lat, lon, p.la, p.lo).dist
+    if (d < bestDist) {
+      bestDist = d
+      bestName = p.n
+    }
+  }
+  return bestName
 }
 
 const DEFAULT_OPTIONS: DisplayOptions = {
@@ -43,6 +71,8 @@ const DEFAULT_OPTIONS: DisplayOptions = {
 export default function App() {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
 
   const [peaks, setPeaks] = useState<PeakRecord[]>([])
   const [options, setOptions] = useState<DisplayOptions>(DEFAULT_OPTIONS)
@@ -325,14 +355,90 @@ export default function App() {
       : hfovRef.current
 
     setFrozenShot({
+      shotId: Date.now(),
       photoCanvas,
       fallbackSrcSize: { width: cssW, height: cssH },
       photoHfovDeg,
       headingDeg: heading,
       pitchDeg: pitch,
       rollDeg: roll,
+      isImportedPhoto: false,
     })
   }, [captureFrame, orientationRef])
+
+  const handleTriggerPhotoImport = useCallback(() => {
+    setImportError(null)
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ''
+      fileInputRef.current.click()
+    }
+  }, [])
+
+  const handlePhotoFileChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0]
+      if (!file) return
+      setImportError(null)
+      try {
+        const loaded = await loadPhotoFile(file)
+        const exif = loaded.exif
+        const estimatedHfov = estimatePhotoHfovDeg(exif, loaded.width, loaded.height)
+
+        let startHeading = normalizeDeg(
+          orientationRef.current.heading + manualOffsetRef.current.heading,
+        )
+        let notice: string
+
+        if (exif?.lat !== undefined && exif?.lon !== undefined) {
+          const spotName = resolveNearestSpotName(exif.lat, exif.lon, peaks)
+          selectPreset({
+            id: 'photo-exif',
+            name: spotName,
+            region: `${exif.lat.toFixed(4)}°N, ${exif.lon.toFixed(4)}°E`,
+            lat: exif.lat,
+            lon: exif.lon,
+            ele: exif.ele ?? 0,
+            // When EXIF omits altitude, let DEM worker resolve exact MSL ground height
+            isLiveGps: exif.ele === undefined,
+          })
+
+          const parts = [`已讀取照片 GPS（${spotName}）`]
+          if (exif.headingDeg !== undefined) {
+            startHeading = exif.headingDeg
+            parts.push(`方位 ${Math.round(exif.headingDeg)}°`)
+          } else {
+            startHeading = 180
+          }
+          if (exif.focalLength35mm) {
+            parts.push(`${exif.focalLength35mm}mm`)
+          } else if (exif.focalLengthMm) {
+            parts.push(`${exif.focalLengthMm}mm`)
+          }
+          parts.push('拖曳可微調稜線對齊')
+          notice = parts.join(' · ')
+        } else {
+          const focalPart = exif?.focalLength35mm ? `（${exif.focalLength35mm}mm）` : ''
+          notice = `照片無 GPS 資訊${focalPart} · 請點上方「${viewpoint.name}」選擇拍攝點或輸入座標`
+        }
+
+        setFrozenShot({
+          shotId: Date.now(),
+          photoCanvas: loaded.canvas,
+          fallbackSrcSize: { width: loaded.width, height: loaded.height },
+          photoHfovDeg: estimatedHfov,
+          headingDeg: startHeading,
+          pitchDeg: 0,
+          rollDeg: 0,
+          isImportedPhoto: true,
+          photoDateLabel: exif?.dateLabel,
+          exifNotice: notice,
+        })
+      } catch {
+        setImportError('無法讀取此照片，請選擇 JPG / PNG / WebP 圖檔')
+      }
+    },
+    [orientationRef, peaks, selectPreset, viewpoint.name],
+  )
 
   const resetManualOffset = () => {
     manualOffsetRef.current = { heading: 0, pitch: 0 }
@@ -345,6 +451,15 @@ export default function App() {
 
   return (
     <main className="app-shell">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: 'none' }}
+        onChange={handlePhotoFileChange}
+        aria-label="選擇照片以辨識山頭"
+      />
+
       {/* Fullscreen Interactive AR Stage */}
       <div
         ref={stageRef}
@@ -404,6 +519,7 @@ export default function App() {
 
       {/* Subtle Floating Status / Calibration Pills */}
       <div className="status-stack">
+        {importError && <div className="calibration-pill">{importError}</div>}
         {cameraError && <div className="calibration-pill">{cameraError}</div>}
         {terrainStatus === 'loading' && (
           <div className="calibration-pill">載入地形高程稜線中…</div>
@@ -419,9 +535,9 @@ export default function App() {
             </button>
           </div>
         )}
-        {cameraStatus !== 'active' && !cameraError && (
+        {cameraStatus !== 'active' && !cameraError && !importError && (
           <div className="calibration-pill">
-            模擬視野 · 左右拖曳探索群山，或開啟實景 AR 相機
+            模擬視野 · 左右拖曳探索群山，或載入照片／開相機認山頭
           </div>
         )}
       </div>
@@ -468,6 +584,14 @@ export default function App() {
           >
             僅百岳
           </button>
+
+          <button
+            type="button"
+            className={`glass-pill ${options.showRidgeline ? 'active' : ''}`}
+            onClick={() => setOptions((o) => ({ ...o, showRidgeline: !o.showRidgeline }))}
+          >
+            稜線
+          </button>
         </div>
 
         <div className="shutter-row">
@@ -497,10 +621,12 @@ export default function App() {
           <div className="shutter-side right">
             <button
               type="button"
-              className={`glass-pill ${options.showRidgeline ? 'active' : ''}`}
-              onClick={() => setOptions((o) => ({ ...o, showRidgeline: !o.showRidgeline }))}
+              className="glass-pill"
+              onClick={handleTriggerPhotoImport}
+              title="從相簿載入照片並自動讀取 EXIF GPS 認山頭"
             >
-              稜線
+              <ImagePlus size={15} />
+              載入照片
             </button>
           </div>
         </div>
@@ -539,16 +665,23 @@ export default function App() {
       {/* Freeze-Frame Micro-Alignment & Clean IG Export Studio */}
       {frozenShot && (
         <FreezeStudio
+          key={frozenShot.shotId}
           photoCanvas={frozenShot.photoCanvas}
           fallbackSrcSize={frozenShot.fallbackSrcSize}
           initialPhotoHfovDeg={frozenShot.photoHfovDeg}
           initialHeadingDeg={frozenShot.headingDeg}
           initialPitchDeg={frozenShot.pitchDeg}
           initialRollDeg={frozenShot.rollDeg}
+          isImportedPhoto={frozenShot.isImportedPhoto}
+          photoDateLabel={frozenShot.photoDateLabel}
+          exifNotice={frozenShot.exifNotice}
+          terrainStatus={terrainStatus}
           candidates={candidates}
           horizon={horizon}
           initialOptions={options}
           viewpoint={viewpoint}
+          onOpenViewpoint={() => setOpenSheet('viewpoint')}
+          onImportAnotherPhoto={handleTriggerPhotoImport}
           onClose={() => setFrozenShot(null)}
           onSyncOptions={(next) =>
             setOptions((prev) => ({

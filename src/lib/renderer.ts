@@ -40,6 +40,8 @@ export interface RenderSceneParams {
   photoSource?: HTMLCanvasElement | HTMLImageElement | null
   /** Optional viewpoint metadata for the clean editorial caption bar */
   viewpoint?: Viewpoint
+  /** Optional custom date string (e.g. from imported photo EXIF) for the editorial caption bar */
+  dateLabel?: string
   /** Scale factor for typography/strokes (defaults to height-adaptive scaling) */
   uiScale?: number
   /** When true (live viewfinder only), avoid floating top/bottom HUD pills */
@@ -799,16 +801,22 @@ function drawEditorialCaptionBar(
   proj: CameraProjection,
   viewpoint: Viewpoint | undefined,
   scale: number,
+  dateLabel?: string,
+  fallbackEleM?: number,
 ) {
   const padX = Math.round(18 * scale)
   const brand = '望山'
+  const effectiveEle =
+    viewpoint && viewpoint.ele > 10 ? viewpoint.ele : fallbackEleM && fallbackEleM > 10 ? fallbackEleM : 0
   const locOnly = viewpoint
-    ? viewpoint.ele > 10
-      ? `${viewpoint.name} ${formatElevation(viewpoint.ele)}`
+    ? effectiveEle > 10
+      ? `${viewpoint.name} ${formatElevation(effectiveEle)}`
       : viewpoint.name
     : ''
   const now = new Date()
-  const dateStr = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`
+  const dateStr =
+    dateLabel ??
+    `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`
   const az = Math.round(normalizeDeg(proj.headingDeg))
   const azStr = `${cardinalEn(az)} ${az}°`
 
@@ -915,6 +923,7 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
     paintBackdrop,
     photoSource,
     viewpoint,
+    dateLabel,
     avoidLiveHud,
   } = params
 
@@ -975,7 +984,16 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
       : drawEditorialLabels(ctx, width, height, visible, options, scale, hudRects)
 
   if (options.showCaptionBar) {
-    drawEditorialCaptionBar(ctx, width, height, projection, viewpoint, scale)
+    drawEditorialCaptionBar(
+      ctx,
+      width,
+      height,
+      projection,
+      viewpoint,
+      scale,
+      dateLabel,
+      horizon?.eyeEle,
+    )
   }
 
   return placed

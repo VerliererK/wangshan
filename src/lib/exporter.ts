@@ -99,6 +99,7 @@ export interface ExportRenderParams {
   options: DisplayOptions
   hiddenPeakIds: Set<string>
   viewpoint: Viewpoint
+  dateLabel?: string
 }
 
 export async function exportCleanPeakImage(
@@ -129,6 +130,7 @@ export async function exportCleanPeakImage(
     paintBackdrop: !params.photoCanvas,
     photoSource: params.photoCanvas,
     viewpoint: params.viewpoint,
+    dateLabel: params.dateLabel,
     uiScale,
   })
 

@@ -4,11 +4,14 @@ import {
   Check,
   Download,
   Eye,
+  ImagePlus,
+  MapPin,
   Mountain,
   RotateCcw,
   Share2,
   SlidersHorizontal,
 } from 'lucide-react'
+import type { TerrainStatus } from '../hooks/useTerrain'
 import {
   ASPECT_PRESETS,
   computeCroppedHfov,
@@ -33,10 +36,16 @@ interface FreezeStudioProps {
   initialHeadingDeg: number
   initialPitchDeg: number
   initialRollDeg: number
+  isImportedPhoto?: boolean
+  photoDateLabel?: string
+  exifNotice?: string | null
+  terrainStatus?: TerrainStatus
   candidates: PeakCandidate[]
   horizon: HorizonData | null
   initialOptions: DisplayOptions
   viewpoint: Viewpoint
+  onOpenViewpoint?: () => void
+  onImportAnotherPhoto?: () => void
   onClose: () => void
   onSyncOptions: (opts: DisplayOptions) => void
 }
@@ -48,10 +57,16 @@ export function FreezeStudio({
   initialHeadingDeg,
   initialPitchDeg,
   initialRollDeg,
+  isImportedPhoto = false,
+  photoDateLabel,
+  exifNotice = null,
+  terrainStatus = 'ready',
   candidates,
   horizon,
   initialOptions,
   viewpoint,
+  onOpenViewpoint,
+  onImportAnotherPhoto,
   onClose,
   onSyncOptions,
 }: FreezeStudioProps) {
@@ -60,26 +75,33 @@ export function FreezeStudio({
   const placedRef = useRef<PlacedLabel[]>([])
 
   const [aspect, setAspect] = useState<AspectRatioKey>(() =>
-    fallbackSrcSize.width > fallbackSrcSize.height ? '16:9' : '9:16',
+    isImportedPhoto
+      ? 'original'
+      : fallbackSrcSize.width > fallbackSrcSize.height
+        ? '16:9'
+        : '9:16',
   )
   const [options, setOptions] = useState<DisplayOptions>(() => ({
     ...initialOptions,
     showCaptionBar: true,
+    showRidgeline: isImportedPhoto ? true : initialOptions.showRidgeline,
   }))
   const [headingOffset, setHeadingOffset] = useState(0)
   const [pitchOffset, setPitchOffset] = useState(0)
+  const [rollOffset, setRollOffset] = useState(0)
   const [fovScale, setFovScale] = useState(1)
   const [hiddenPeakIds, setHiddenPeakIds] = useState<Set<string>>(() => new Set())
-  const [showFovSlider, setShowFovSlider] = useState(false)
+  const [showCalibrateSliders, setShowCalibrateSliders] = useState(false)
   const [frameSize, setFrameSize] = useState({ w: 320, h: 520 })
   const [exporting, setExporting] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<string | null>(exifNotice)
 
   const srcW = photoCanvas?.width ?? fallbackSrcSize.width
   const srcH = photoCanvas?.height ?? fallbackSrcSize.height
   const currentHeading = normalizeDeg(initialHeadingDeg + headingOffset)
   const currentPitch = Math.max(-45, Math.min(55, initialPitchDeg + pitchOffset))
-  const currentPhotoHfov = Math.max(24, Math.min(105, initialPhotoHfovDeg * fovScale))
+  const currentRoll = Math.max(-18, Math.min(18, initialRollDeg + rollOffset))
+  const currentPhotoHfov = Math.max(18, Math.min(112, initialPhotoHfovDeg * fovScale))
 
   const updateOption = useCallback(
     <K extends keyof DisplayOptions>(key: K, val: DisplayOptions[K]) => {
@@ -137,7 +159,7 @@ export function FreezeStudio({
       projection: {
         headingDeg: currentHeading,
         pitchDeg: currentPitch,
-        rollDeg: initialRollDeg,
+        rollDeg: currentRoll,
         hfovDeg,
       },
       candidates,
@@ -147,12 +169,13 @@ export function FreezeStudio({
       paintBackdrop: !photoCanvas,
       photoSource: photoCanvas,
       viewpoint,
+      dateLabel: photoDateLabel,
     })
   }, [
     frameSize,
     currentHeading,
     currentPitch,
-    initialRollDeg,
+    currentRoll,
     currentPhotoHfov,
     srcW,
     srcH,
@@ -162,82 +185,113 @@ export function FreezeStudio({
     hiddenPeakIds,
     photoCanvas,
     viewpoint,
+    photoDateLabel,
   ])
 
-  // Pointer drag to micro-align + tap on a peak label to hide it cleanly
-  const dragRef = useRef<{
+  // Single-finger drag to micro-align, two-finger pinch to scale FOV, tap label to hide
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
+  const pinchStartRef = useRef<{ dist: number; fovScale: number } | null>(null)
+  const tapCandidateRef = useRef<{
     pointerId: number
     startX: number
     startY: number
-    lastX: number
-    lastY: number
     moved: boolean
   } | null>(null)
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId)
-    dragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      lastX: e.clientX,
-      lastY: e.clientY,
-      moved: false,
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values())
+      pinchStartRef.current = {
+        dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+        fovScale,
+      }
+      if (tapCandidateRef.current) tapCandidateRef.current.moved = true
+    } else if (pointersRef.current.size === 1) {
+      tapCandidateRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+      }
     }
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== e.pointerId) return
-    const dx = e.clientX - drag.lastX
-    const dy = e.clientY - drag.lastY
-    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 6) {
-      drag.moved = true
-    }
-    drag.lastX = e.clientX
-    drag.lastY = e.clientY
+    const prev = pointersRef.current.get(e.pointerId)
+    if (!prev) return
+    const next = { x: e.clientX, y: e.clientY }
+    pointersRef.current.set(e.pointerId, next)
 
-    if (drag.moved) {
-      const hfov = computeCroppedHfov(currentPhotoHfov, srcW, srcH, frameSize.w, frameSize.h)
-      const degPerPx = hfov / Math.max(120, frameSize.w)
-      setHeadingOffset((prev) => prev - dx * degPerPx)
-      setPitchOffset((prev) => Math.max(-35, Math.min(35, prev + dy * degPerPx)))
+    if (pointersRef.current.size === 2 && pinchStartRef.current) {
+      const pts = Array.from(pointersRef.current.values())
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+      if (dist > 10 && pinchStartRef.current.dist > 10) {
+        const ratio = pinchStartRef.current.dist / dist
+        const clamped = Math.max(0.45, Math.min(1.65, pinchStartRef.current.fovScale * ratio))
+        setFovScale(Math.round(clamped * 100) / 100)
+      }
+      return
+    }
+
+    if (pointersRef.current.size === 1) {
+      const dx = next.x - prev.x
+      const dy = next.y - prev.y
+      const tap = tapCandidateRef.current
+      if (tap && tap.pointerId === e.pointerId) {
+        if (Math.hypot(next.x - tap.startX, next.y - tap.startY) > 6) {
+          tap.moved = true
+        }
+      }
+      if (!tap || tap.moved) {
+        const hfov = computeCroppedHfov(currentPhotoHfov, srcW, srcH, frameSize.w, frameSize.h)
+        const degPerPx = hfov / Math.max(120, frameSize.w)
+        setHeadingOffset((p) => p - dx * degPerPx)
+        setPitchOffset((p) => Math.max(-40, Math.min(45, p + dy * degPerPx)))
+      }
     }
   }
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== e.pointerId) return
-    dragRef.current = null
+    pointersRef.current.delete(e.pointerId)
+    if (pointersRef.current.size < 2) {
+      pinchStartRef.current = null
+    }
 
-    if (!drag.moved) {
-      // Tap hit-test on placed labels -> toggle hide that individual peak
-      const rect = e.currentTarget.getBoundingClientRect()
-      const lx = e.clientX - rect.left
-      const ly = e.clientY - rect.top
+    const tap = tapCandidateRef.current
+    if (tap && tap.pointerId === e.pointerId) {
+      tapCandidateRef.current = null
+      if (!tap.moved) {
+        // Tap hit-test on placed labels -> toggle hide that individual peak
+        const rect = e.currentTarget.getBoundingClientRect()
+        const lx = e.clientX - rect.left
+        const ly = e.clientY - rect.top
 
-      const hit = placedRef.current.find(
-        (p) =>
-          (lx >= p.hitX && lx <= p.hitX + p.hitW && ly >= p.hitY && ly <= p.hitY + p.hitH) ||
-          Math.hypot(lx - p.anchorX, ly - p.anchorY) < 16,
-      )
+        const hit = placedRef.current.find(
+          (p) =>
+            (lx >= p.hitX && lx <= p.hitX + p.hitW && ly >= p.hitY && ly <= p.hitY + p.hitH) ||
+            Math.hypot(lx - p.anchorX, ly - p.anchorY) < 16,
+        )
 
-      if (hit) {
-        setHiddenPeakIds((prev) => {
-          const next = new Set(prev)
-          next.add(hit.candidate.peak.id)
-          return next
-        })
-        setToast(`已隱藏「${hit.candidate.peak.n}」`)
+        if (hit) {
+          setHiddenPeakIds((prev) => {
+            const next = new Set(prev)
+            next.add(hit.candidate.peak.id)
+            return next
+          })
+          setToast(`已隱藏「${hit.candidate.peak.n}」`)
+        }
       }
     }
   }
 
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setToast(null), 2200)
+    const duration = toast === exifNotice ? 4200 : 2200
+    const t = setTimeout(() => setToast(null), duration)
     return () => clearTimeout(t)
-  }, [toast])
+  }, [toast, exifNotice])
 
   const handleExport = async () => {
     setExporting(true)
@@ -250,13 +304,14 @@ export function FreezeStudio({
         projection: {
           headingDeg: currentHeading,
           pitchDeg: currentPitch,
-          rollDeg: initialRollDeg,
+          rollDeg: currentRoll,
         },
         candidates,
         horizon,
         options,
         hiddenPeakIds,
         viewpoint,
+        dateLabel: photoDateLabel,
       })
       setToast(res.method === 'share' ? '已開啟系統分享' : '已儲存高清無雜訊圖檔')
     } catch (err) {
@@ -269,20 +324,55 @@ export function FreezeStudio({
   }
 
   const hasAlignmentEdit =
-    Math.abs(headingOffset) > 0.1 || Math.abs(pitchOffset) > 0.1 || Math.abs(fovScale - 1) > 0.01
+    Math.abs(headingOffset) > 0.1 ||
+    Math.abs(pitchOffset) > 0.1 ||
+    Math.abs(rollOffset) > 0.1 ||
+    Math.abs(fovScale - 1) > 0.01
 
   const canNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
+  const hintText =
+    terrainStatus === 'loading'
+      ? '正在載入此座標的地形稜線…'
+      : toast ?? '拖曳對齊稜線 · 雙指縮放視角 · 點山名可單獨隱藏'
+
   return (
     <section className="studio-overlay" aria-label="IG 質感出圖編輯器">
       <header className="studio-header">
-        <button type="button" className="glass-pill" onClick={onClose}>
-          <ArrowLeft size={15} />
-          返回相機
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <button type="button" className="glass-pill" onClick={onClose} style={{ flexShrink: 0 }}>
+            <ArrowLeft size={15} />
+            返回
+          </button>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {onOpenViewpoint && (
+            <button
+              type="button"
+              className="glass-pill location-chip"
+              onClick={onOpenViewpoint}
+              title="切換拍攝地點或輸入 GPS 座標"
+            >
+              <MapPin size={13} color="var(--accent-teal)" style={{ flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {viewpoint.name}
+              </span>
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {isImportedPhoto && onImportAnotherPhoto && (
+            <button
+              type="button"
+              className="glass-pill"
+              onClick={onImportAnotherPhoto}
+              title="載入其他照片"
+            >
+              <ImagePlus size={14} />
+              換照片
+            </button>
+          )}
           {hiddenPeakIds.size > 0 && (
             <button
               type="button"
@@ -301,6 +391,7 @@ export function FreezeStudio({
               onClick={() => {
                 setHeadingOffset(0)
                 setPitchOffset(0)
+                setRollOffset(0)
                 setFovScale(1)
               }}
               title="重置微調對齊"
@@ -319,8 +410,10 @@ export function FreezeStudio({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={() => {
-            dragRef.current = null
+          onPointerCancel={(e) => {
+            pointersRef.current.delete(e.pointerId)
+            pinchStartRef.current = null
+            tapCandidateRef.current = null
           }}
         >
           <canvas ref={canvasRef} className="studio-canvas" />
@@ -328,9 +421,7 @@ export function FreezeStudio({
       </div>
 
       <div className="studio-controls">
-        <div className="studio-hint-bar">
-          {toast ?? '拖曳畫面微調稜線對齊 · 點擊任一山名可單獨隱藏'}
-        </div>
+        <div className="studio-hint-bar">{hintText}</div>
         {/* Aspect Ratio Strip */}
         <div className="control-strip" role="group" aria-label="輸出比例">
           {ASPECT_PRESETS.map((preset) => (
@@ -400,39 +491,64 @@ export function FreezeStudio({
           </button>
           <button
             type="button"
-            className={`chip-btn ${showFovSlider ? 'teal-active' : ''}`}
-            onClick={() => setShowFovSlider((v) => !v)}
+            className={`chip-btn ${showCalibrateSliders ? 'teal-active' : ''}`}
+            onClick={() => setShowCalibrateSliders((v) => !v)}
           >
             <SlidersHorizontal size={13} />
-            鏡頭廣角
+            視角／水平
           </button>
         </div>
 
-        {showFovSlider && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              padding: '2px 4px',
-              fontSize: 12,
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span>鏡頭視角校正 (FOV)</span>
-            <input
-              type="range"
-              min={0.65}
-              max={1.45}
-              step={0.01}
-              value={fovScale}
-              onChange={(e) => setFovScale(parseFloat(e.target.value))}
-              style={{ flex: 1, maxWidth: 220 }}
-            />
-            <span className="mono" style={{ width: 42, textAlign: 'right' }}>
-              {Math.round(currentPhotoHfov)}°
-            </span>
+        {showCalibrateSliders && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 4px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span>鏡頭廣角 (FOV)</span>
+              <input
+                type="range"
+                min={0.45}
+                max={1.65}
+                step={0.01}
+                value={fovScale}
+                onChange={(e) => setFovScale(parseFloat(e.target.value))}
+                style={{ flex: 1, maxWidth: 220 }}
+              />
+              <span className="mono" style={{ width: 44, textAlign: 'right' }}>
+                {Math.round(currentPhotoHfov)}°
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span>水平傾角 (Roll)</span>
+              <input
+                type="range"
+                min={-15}
+                max={15}
+                step={0.2}
+                value={rollOffset}
+                onChange={(e) => setRollOffset(parseFloat(e.target.value))}
+                style={{ flex: 1, maxWidth: 220 }}
+              />
+              <span className="mono" style={{ width: 44, textAlign: 'right' }}>
+                {currentRoll > 0 ? `+${currentRoll.toFixed(1)}` : currentRoll.toFixed(1)}°
+              </span>
+            </div>
           </div>
         )}
 
