@@ -506,18 +506,23 @@ function drawCapsuleLabels(
     let chosenBox: RotatedBox | null = null
     let horizPlacement: { pillX: number; pillCy: number; rect: Rect; side: 'right' | 'left' } | null = null
 
-    for (const tier of tiers) {
-      const topY = y - tier
+    // If the sky is too shallow, attach the other end of the same -45° pill.
+    const below = y - tiers[0] - (totalW + halfH) * cos45 < topSafe
+    const positions = below && (distanceM > 3800 || occluded) ? [] : tiers
+    const direction = below ? 1 : -1
+    const shift = below ? totalW * cos45 : 0
+    for (const tier of positions) {
+      const topY = y + direction * tier
       const aabb: Rect = {
-        x: x - halfH * cos45,
-        y: topY - totalW * cos45 - halfH * cos45,
+        x: x - shift - halfH * cos45,
+        y: topY + shift - totalW * cos45 - halfH * cos45,
         w: projW,
         h: projH,
       }
       if (aabb.y < topSafe || aabb.x + aabb.w > width - 8 * scale || aabb.x < 6 * scale) continue
-      if (y > bottomSafe) continue
+      if (y < 0 || y > bottomSafe || aabb.y + aabb.h > bottomSafe) continue
 
-      const u0 = (x - topY) * cos45
+      const u0 = (x - topY) * cos45 - (below ? totalW : 0)
       const v0 = (x + topY) * cos45
       const rBox: RotatedBox = {
         uMin: u0,
@@ -526,7 +531,7 @@ function drawCapsuleLabels(
         vMax: v0 + halfH,
         aabb,
       }
-      const stem: StemSeg = { x, yTop: topY, yBot: y }
+      const stem: StemSeg = { x, yTop: Math.min(y, topY), yBot: Math.max(y, topY) }
 
       const hitsLabel =
         occupied.some((r) => rotatedOverlap(r, rBox, 10 * scale)) ||
@@ -551,8 +556,7 @@ function drawCapsuleLabels(
 
     // Top-edge hero fallback: ONLY when an upward -45° capsule would clip past the top edge,
     // place a crisp horizontal capsule beside the summit in open sky (never clutter lower slopes)
-    const clippedByTop = y - tiers[0] - totalW * cos45 - halfH * cos45 < topSafe
-    if (chosenTopY === null && clippedByTop && y >= 10 * scale && y <= bottomSafe) {
+    if (chosenTopY === null && below && y >= 10 * scale && y <= bottomSafe) {
       const gap = Math.round(16 * scale)
       const cy = Math.max(Math.round(12 * scale) + halfH, Math.min(bottomSafe - halfH, y))
       const sideAttempts: Array<{ side: 'right' | 'left'; pillX: number }> = [
@@ -597,7 +601,7 @@ function drawCapsuleLabels(
 
     if (chosenBox && chosenTopY !== null) {
       occupied.push(chosenBox)
-      stems.push({ x, yTop: chosenTopY, yBot: y })
+      stems.push({ x, yTop: Math.min(y, chosenTopY), yBot: Math.max(y, chosenTopY) })
       placed.push({
         candidate,
         anchorX: x,
@@ -647,15 +651,15 @@ function drawCapsuleLabels(
     } else if (chosenTopY !== null) {
       // Vertical leader line from summit to pill base
       ctx.beginPath()
-      ctx.moveTo(x, y - 4 * scale)
-      ctx.lineTo(x, chosenTopY + 2 * scale)
+      ctx.moveTo(x, y + direction * 4 * scale)
+      ctx.lineTo(x, chosenTopY - direction * 2 * scale)
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.38)'
       ctx.lineWidth = 2.2 * scale
       ctx.stroke()
 
       ctx.beginPath()
-      ctx.moveTo(x, y - 4 * scale)
-      ctx.lineTo(x, chosenTopY + 2 * scale)
+      ctx.moveTo(x, y + direction * 4 * scale)
+      ctx.lineTo(x, chosenTopY - direction * 2 * scale)
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
       ctx.lineWidth = 1.05 * scale
       ctx.stroke()
@@ -676,7 +680,7 @@ function drawCapsuleLabels(
     if (horizPlacement) {
       ctx.translate(horizPlacement.pillX, horizPlacement.pillCy)
     } else if (chosenTopY !== null) {
-      ctx.translate(x, chosenTopY)
+      ctx.translate(x - shift, chosenTopY + shift)
       ctx.rotate(angleRad)
     }
 
@@ -774,22 +778,25 @@ function drawEditorialLabels(
     let chosenTopY: number | null = null
     let chosenRect: Rect | null = null
 
-    for (const tier of tiers) {
-      const topY = y - tier
+    const below = y - tiers[0] - boxH - 4 * scale < topSafe
+    const positions = below && (distanceM > 3800 || occluded) ? [] : tiers
+    const direction = below ? 1 : -1
+    for (const tier of positions) {
+      const topY = y + direction * tier
       const box: Rect = {
         x: x - boxW * 0.5,
-        y: topY - boxH - 4 * scale,
+        y: below ? topY + 4 * scale : topY - boxH - 4 * scale,
         w: boxW,
         h: boxH,
       }
       const stemRect: Rect = {
         x: x - 4 * scale,
-        y: topY,
+        y: Math.min(y, topY),
         w: 8 * scale,
-        h: Math.max(4, y - topY + 5 * scale),
+        h: tier + 5 * scale,
       }
       if (box.y < topSafe || box.x < 8 * scale || box.x + box.w > width - 8 * scale) continue
-      if (y > bottomSafe) continue
+      if (y < 0 || y > bottomSafe || box.y + box.h > bottomSafe) continue
       const hitsLabel = occupied.some((r) => rectsOverlap(r, box, 8 * scale))
       const hitsHud = hudRects.some((hr) => rectsOverlap(hr, box, 4 * scale))
       const hitsExistingStem = stems.some((s) => rectsOverlap(s, box, 5 * scale))
@@ -812,9 +819,9 @@ function drawEditorialLabels(
     occupied.push(chosenRect)
     stems.push({
       x: x - 4 * scale,
-      y: chosenTopY,
+      y: Math.min(y, chosenTopY),
       w: 8 * scale,
-      h: Math.max(4, y - chosenTopY + 5 * scale),
+      h: Math.abs(y - chosenTopY) + 5 * scale,
     })
     placed.push({
       candidate,
@@ -830,19 +837,19 @@ function drawEditorialLabels(
     ctx.globalAlpha = occluded ? 0.48 : 0.96
 
     // Gradient vertical hairline rising from summit
-    const lineGrad = ctx.createLinearGradient(x, y - 5 * scale, x, chosenTopY)
+    const lineGrad = ctx.createLinearGradient(x, y + direction * 5 * scale, x, chosenTopY)
     lineGrad.addColorStop(0, 'rgba(244, 246, 247, 0.25)')
     lineGrad.addColorStop(1, 'rgba(244, 246, 247, 0.88)')
 
     ctx.beginPath()
-    ctx.moveTo(x, y - 5 * scale)
+    ctx.moveTo(x, y + direction * 5 * scale)
     ctx.lineTo(x, chosenTopY)
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.32)'
     ctx.lineWidth = 2.0 * scale
     ctx.stroke()
 
     ctx.beginPath()
-    ctx.moveTo(x, y - 5 * scale)
+    ctx.moveTo(x, y + direction * 5 * scale)
     ctx.lineTo(x, chosenTopY)
     ctx.strokeStyle = lineGrad
     ctx.lineWidth = 0.95 * scale
@@ -864,7 +871,8 @@ function drawEditorialLabels(
     ctx.shadowBlur = 7 * scale
     ctx.shadowOffsetY = 1.5 * scale
 
-    const nameY = metaText ? chosenTopY - metaSize - 8 * scale : chosenTopY - 6 * scale
+    const textBottom = chosenRect.y + chosenRect.h
+    const nameY = textBottom - (metaText ? metaSize + 4 * scale : 2 * scale)
     ctx.font = `600 ${nameSize}px "Noto Serif TC", Georgia, serif`
     ctx.fillStyle = '#f8fafb'
     ctx.textAlign = 'center'
@@ -887,7 +895,7 @@ function drawEditorialLabels(
       ctx.fillStyle = 'rgba(235, 242, 246, 0.84)'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'bottom'
-      ctx.fillText(metaText, x, chosenTopY - 4 * scale)
+      ctx.fillText(metaText, x, textBottom)
     }
 
     ctx.restore()
@@ -1030,7 +1038,8 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
     avoidLiveHud,
   } = params
 
-  const scale = params.uiScale ?? Math.max(0.88, Math.min(1.22, Math.min(width, height) / 480))
+  const minScale = photoSource ? 0.67 : 0.88
+  const scale = params.uiScale ?? Math.max(minScale, Math.min(1.22, Math.min(width, height) / 480))
 
   ctx.clearRect(0, 0, width, height)
 
