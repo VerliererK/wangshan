@@ -101,9 +101,9 @@ export function isPeakOccluded(
   elevDeg: number,
   distM: number,
 ): boolean {
-  if (!horizon || distM < 250) return false
+  if (!horizon || distM < 150) return false
   const distKm = distM / 1000
-  const bandLimitsKm = [3, 12, 40, 120]
+  const bandLimitsKm = [3.5, 14, 45, 120]
 
   // Check only bands strictly closer than the peak itself
   let blockingAngle = -90
@@ -114,10 +114,10 @@ export function isPeakOccluded(
     }
   }
 
-  // Also compare against overall horizon if peak is well beyond the nearest ridge
+  // Also compare against overall horizon if peak is strictly beyond the blocking ridge
   const overallAngle = sampleHorizonBand(horizon.maxAngles, horizon.stepDeg, bearingDeg)
   const ridgeDistKm = sampleHorizonBand(horizon.horizonDistKm, horizon.stepDeg, bearingDeg)
-  if (ridgeDistKm > 0.2 && ridgeDistKm < distKm * 0.88 && overallAngle > blockingAngle) {
+  if (ridgeDistKm > 0.08 && ridgeDistKm < distKm * 0.88 && overallAngle > blockingAngle) {
     blockingAngle = overallAngle
   }
 
