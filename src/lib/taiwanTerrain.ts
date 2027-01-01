@@ -53,14 +53,16 @@ async function loadTile(url: string, signal: AbortSignal) {
   return tile
 }
 
-export async function loadTaiwanTerrain(base: string, lat: number, lon: number, signal: AbortSignal) {
+export async function loadTaiwanTerrain(
+  base: string, lat: number, lon: number, signal: AbortSignal, telephoto = false,
+) {
   if (typeof DecompressionStream === 'undefined' || lat < 21.5 || lat > 25.5 || Math.abs(lon - 121) > 1.2) return null
   const center = dtmPixel(lat, lon)
   const tiles = new Map<number, Int16Array>()
   const pending: number[] = []
   // Each scale covers a different distance band. Allow 2% for the local
   // tangent-plane approximation plus one sample for bilinear interpolation.
-  for (const [scale, radius] of [[1, 3800], [4, 18000], [16, 120000]]) {
+  for (const [scale, radius] of [[1, telephoto ? 9000 : 3800], [4, 18000], [16, 120000]]) {
     const span = scale * side
     for (const id of tileIds[scale]) {
       const dx = Math.abs(center.x - (id % 100 + 0.5) * span)

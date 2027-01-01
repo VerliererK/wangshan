@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib'
 import { tileIds } from '../src/data/dtm/tiles.ts'
 import { TAIWAN_PRESETS } from '../src/data/presets.ts'
 import { dtmPixel, intersectsDtmVoid, loadTaiwanTerrain } from '../src/lib/taiwanTerrain.ts'
-import { computePeakCandidates, isPeakOccluded } from '../src/lib/geo.ts'
+import { computePeakCandidates, isPeakOccluded, sampleHorizonBand } from '../src/lib/geo.ts'
 import { latLonToTileFloat } from '../src/lib/dem.ts'
 
 const base = new URL('../public/dtm/2025/', import.meta.url)
@@ -113,6 +113,7 @@ test('worker traces near spires, distant blockers and monotonic shells on real t
     worker.postMessage = (msg, transfer) => { h = structuredClone(msg, { transfer }) }
     await worker.onmessage({ data: { ...v, requestId: 1, eyeEle: v.ele, dtmBase: base.href } })
     assert.equal(h.status, 'ready')
+    assert.equal(h.stepDeg, 0.5)
     assert.ok(remote.length < 10)
     const candidates = computePeakCandidates(peaks, v, 80, h)
     for (const name of [...visible, ...hidden]) {
@@ -128,4 +129,17 @@ test('worker traces near spires, distant blockers and monotonic shells on real t
       assert.equal(h.maxAngles[bin], Math.max(...h.bandAngles.map(b => b[bin])))
     }
   }
+
+  // At 8.7 km from Xueshan the tip of Daba fills only a few regular rays.
+  let tele
+  worker.postMessage = (msg, transfer) => { tele = structuredClone(msg, { transfer }) }
+  await worker.onmessage({ data: {
+    lat: 24.383226, lon: 121.232651, eyeEle: 3874,
+    telephoto: true, dtmBase: base.href, requestId: 2,
+  } })
+  assert.equal(tele.bins, 2880)
+  assert.equal(tele.stepDeg, 0.125)
+  const angle = az => sampleHorizonBand(tele.bandAngles[2], tele.stepDeg, az)
+  assert.ok(angle(17.21) - angle(16.6) > 0.7)
+  assert.ok(angle(17.21) - angle(17.65) > 0.25)
 })

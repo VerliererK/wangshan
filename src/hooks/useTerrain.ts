@@ -10,21 +10,30 @@ interface TerrainState {
   tilesLoaded: number
 }
 
-const RECOMPUTE_DISTANCE_M = 150
+interface TerrainQuery {
+  viewpoint: Viewpoint
+  telephoto: boolean
+}
 
-/**
- * Manages the DEM terrain Web Worker lifecycle.
- * Battery-friendly: only re-runs raymarch when viewpoint moves >150m or altitude changes >6m.
- */
-export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
-  const [state, setState] = useState<TerrainState>({
-    horizon: null,
-    status: 'idle',
-    tilesLoaded: 0,
-  })
+function canReuse(query: TerrainQuery, viewpoint: Viewpoint, telephoto: boolean) {
+  const prev = query.viewpoint
+  if (query.telephoto !== telephoto || prev.id !== viewpoint.id || prev.isLiveGps !== viewpoint.isLiveGps) {
+    return false
+  }
+  // Only continuous GPS updates need jitter suppression. Nearby photos can
+  // have very different foreground silhouettes.
+  if (viewpoint.id === 'live-gps') {
+    const movedM = geoOffsetM(prev.lat, prev.lon, viewpoint.lat, viewpoint.lon).dist
+    return movedM < 150 && Math.abs(prev.ele - viewpoint.ele) < 6
+  }
+  return prev.lat === viewpoint.lat && prev.lon === viewpoint.lon && prev.ele === viewpoint.ele
+}
 
+/** Compute terrain on demand, keeping the worker's tile cache between locations. */
+export function useTerrain(viewpoint: Viewpoint | null, telephoto = false): TerrainState {
+  const [state, setState] = useState<(TerrainState & TerrainQuery) | null>(null)
   const workerRef = useRef<Worker | null>(null)
-  const lastQueryRef = useRef<Viewpoint | null>(null)
+  const lastQueryRef = useRef<TerrainQuery | null>(null)
   const reqIdRef = useRef(0)
 
   useEffect(() => {
@@ -35,9 +44,11 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
 
     worker.onmessage = (event) => {
       const msg = event.data
-      if (msg.requestId !== reqIdRef.current) return
+      const query = lastQueryRef.current
+      if (!query || msg.requestId !== reqIdRef.current) return
       if (msg.status === 'ready') {
         setState({
+          ...query,
           horizon: {
             lat: msg.lat,
             lon: msg.lon,
@@ -54,16 +65,13 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
           tilesLoaded: msg.tilesLoaded,
         })
       } else {
-        setState({
-          horizon: null,
-          status: 'fallback',
-          tilesLoaded: 0,
-        })
+        setState({ ...query, horizon: null, status: 'fallback', tilesLoaded: 0 })
       }
     }
 
     worker.onerror = () => {
-      setState((prev) => ({ ...prev, status: 'fallback' }))
+      const query = lastQueryRef.current
+      if (query) setState({ ...query, horizon: null, status: 'fallback', tilesLoaded: 0 })
     }
 
     return () => {
@@ -75,31 +83,24 @@ export function useTerrain(viewpoint: Viewpoint | null): TerrainState {
 
   useEffect(() => {
     if (!viewpoint || !workerRef.current) return
-
     const prev = lastQueryRef.current
-    if (prev && prev.id === viewpoint.id && prev.isLiveGps === viewpoint.isLiveGps) {
-      const movedM = geoOffsetM(prev.lat, prev.lon, viewpoint.lat, viewpoint.lon).dist
-      const altDiff = Math.abs(prev.ele - viewpoint.ele)
-      // Only continuous GPS updates need jitter suppression. Nearby photos can
-      // have very different foreground silhouettes.
-      const reuse = viewpoint.id === 'live-gps'
-        ? movedM < RECOMPUTE_DISTANCE_M && altDiff < 6
-        : movedM === 0 && altDiff === 0
-      if (reuse) return
-    }
+    if (prev && canReuse(prev, viewpoint, telephoto)) return
 
-    lastQueryRef.current = viewpoint
-    const nextId = ++reqIdRef.current
-    setState({ horizon: null, tilesLoaded: 0, status: 'loading' })
+    lastQueryRef.current = { viewpoint, telephoto }
+    setState(null)
     workerRef.current.postMessage({
       dtmBase: new URL('dtm/2025/', document.baseURI).href,
-      requestId: nextId,
+      telephoto,
+      requestId: ++reqIdRef.current,
       lat: viewpoint.lat,
       lon: viewpoint.lon,
       eyeEle: viewpoint.ele,
       isLiveGps: Boolean(viewpoint.isLiveGps),
     })
-  }, [viewpoint])
+  }, [viewpoint, telephoto])
 
-  return state
+  // A new photo can render before the effect above runs. Never pair it with
+  // the previous site's horizon, even for a single frame or worker request.
+  if (viewpoint && state && canReuse(state, viewpoint, telephoto)) return state
+  return { horizon: null, tilesLoaded: 0, status: viewpoint ? 'loading' : 'idle' }
 }

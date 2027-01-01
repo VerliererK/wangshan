@@ -18,6 +18,7 @@ const MAX_CACHED_TILES = 220
 
 interface WorkerRequest {
   dtmBase?: string
+  telephoto?: boolean
   requestId: number
   lat: number
   lon: number
@@ -245,8 +246,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const abort = new AbortController()
   activeAbort = abort
 
-  const stepDeg = 0.5
-  const bins = Math.round(360 / stepDeg) // 720 bins
+  // Only a long-lens import needs finer sampling. Live AR keeps 720 rays.
+  const telephoto = event.data.telephoto === true
+  const stepDeg = telephoto ? 0.125 : 0.5
+  const bins = Math.round(360 / stepDeg)
 
   // Gather unique tiles across all 6 bands (bands 2 & 3 share z=11)
   const seenTiles = new Set<string>()
@@ -262,7 +265,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   const national = event.data.dtmBase
-    ? await loadTaiwanTerrain(event.data.dtmBase, lat, lon, abort.signal)
+    ? await loadTaiwanTerrain(event.data.dtmBase, lat, lon, abort.signal, telephoto)
     : null
   if (abort.signal.aborted) return
   const remoteTiles = national?.complete ? allTiles.filter(intersectsDtmVoid) : allTiles
@@ -335,7 +338,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       // Half-cell spacing captures steep crests between consecutive grid posts.
       const limit = bandIdx === 0 ? nearLimit : bandIdx === 1 ? secondLimit : Infinity
       const local = band.zoom >= 12 ? terrain : null
-      const stepM = local ? 10 : national ? band.dtmStepM : band.stepM
+      const detailed = national && telephoto && bandIdx === 2
+      const stepM = local || detailed ? 10 : national ? band.dtmStepM : band.stepM
       for (let d = band.minDistM; d <= band.maxDistM; d += stepM) {
         while (shellIdx < shellLimitsM.length && d > shellLimitsM[shellIdx]) {
           occlusionShells[shellIdx][b] = overallMax
@@ -345,7 +349,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const sLat = lat + d * cosAz * degPerMeterLat
         // Invert the same mean-latitude projection used by geoOffsetM for labels.
         const sLon = lon + d * sinAz * degPerMeterLat / Math.cos((lat + sLat) * 0.5 * DEG2RAD)
-        const h = (local ?? fallback)(sLat, sLon, band.zoom)
+        const h = (detailed ? national.sample(sLat, sLon, 12) : null) ??
+          (local ?? fallback)(sLat, sLon, band.zoom)
         if (h === null) continue
 
         const drop = (d * d) / (2 * EFFECTIVE_RADIUS_M)
