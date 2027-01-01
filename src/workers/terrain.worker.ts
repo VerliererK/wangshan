@@ -5,9 +5,10 @@ import {
   latLonToTileFloat,
   terrariumTileUrl,
   tilesForRadius,
-} from '../lib/dem'
-import { EARTH_RADIUS_M, EFFECTIVE_RADIUS_M } from '../lib/geo'
-import { decodePngRgb } from '../lib/png'
+} from '../lib/dem.ts'
+import { EARTH_RADIUS_M, EFFECTIVE_RADIUS_M } from '../lib/geo.ts'
+import { loadLocalTerrain } from '../lib/localTerrain.ts'
+import { decodePngRgb } from '../lib/png.ts'
 
 const DEG2RAD = Math.PI / 180
 const RAD2DEG = 180 / Math.PI
@@ -187,6 +188,16 @@ async function fetchTileElevation(
   }
 }
 
+function edgePixel(tile: Float32Array, z: number, x: number, y: number, col: number, row: number) {
+  const dx = Math.floor(col / TILE_SIZE)
+  const dy = Math.floor(row / TILE_SIZE)
+  const neighbor = tileCache.get(`${z}/${x + dx}/${y + dy}`)
+  if (neighbor) return neighbor[(row - dy * TILE_SIZE) * TILE_SIZE + col - dx * TILE_SIZE]
+  // At the edge of the downloaded area, clamp to the closest available pixel.
+  const clamp = (v: number) => Math.max(0, Math.min(TILE_SIZE - 1, v))
+  return tile[clamp(row) * TILE_SIZE + clamp(col)]
+}
+
 /** Bilinear sample elevation (meters) from cached tiles at given zoom */
 function sampleElevation(lat: number, lon: number, z: number): number | null {
   const { tx, ty } = latLonToTileFloat(lat, lon, z)
@@ -195,19 +206,19 @@ function sampleElevation(lat: number, lon: number, z: number): number | null {
   const tile = tileCache.get(`${z}/${x}/${y}`)
   if (!tile) return null
 
-  const px = (tx - x) * (TILE_SIZE - 1)
-  const py = (ty - y) * (TILE_SIZE - 1)
+  // Pixel centres lie half a cell inside the tile. Interpolate across tile seams.
+  const px = (tx - x) * TILE_SIZE - 0.5
+  const py = (ty - y) * TILE_SIZE - 0.5
   const x0 = Math.floor(px)
   const y0 = Math.floor(py)
-  const x1 = Math.min(TILE_SIZE - 1, x0 + 1)
-  const y1 = Math.min(TILE_SIZE - 1, y0 + 1)
   const fx = px - x0
   const fy = py - y0
-
-  const v00 = tile[y0 * TILE_SIZE + x0]
-  const v10 = tile[y0 * TILE_SIZE + x1]
-  const v01 = tile[y1 * TILE_SIZE + x0]
-  const v11 = tile[y1 * TILE_SIZE + x1]
+  const edge = x0 < 0 || y0 < 0 || x0 >= TILE_SIZE - 1 || y0 >= TILE_SIZE - 1
+  const offset = y0 * TILE_SIZE + x0
+  const v00 = edge ? edgePixel(tile, z, x, y, x0, y0) : tile[offset]
+  const v10 = edge ? edgePixel(tile, z, x, y, x0 + 1, y0) : tile[offset + 1]
+  const v01 = edge ? edgePixel(tile, z, x, y, x0, y0 + 1) : tile[offset + TILE_SIZE]
+  const v11 = edge ? edgePixel(tile, z, x, y, x0 + 1, y0 + 1) : tile[offset + TILE_SIZE + 1]
 
   return (
     v00 * (1 - fx) * (1 - fy) +
@@ -263,14 +274,18 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
   }
 
-  const tilesLoaded = await fetchTilesConcurrent(allTiles, abort.signal, 6)
+  const [remoteCount, terrain] = await Promise.all([
+    fetchTilesConcurrent(allTiles, abort.signal, 6),
+    loadLocalTerrain(lat, lon, abort.signal, sampleElevation),
+  ])
+  const tilesLoaded = remoteCount + (terrain ? 1 : 0)
   if (abort.signal.aborted) return
 
   // Use DEM ground elevation (+2.5m eye height) in the same MSL datum for live GPS,
   // avoiding Taiwan's ~+22m WGS84 ellipsoidal geoid offset from browser coords.altitude.
   // For curated viewpoints, add +1.8m standing human camera height above summit ground.
   const groundEle =
-    sampleElevation(lat, lon, 13) ??
+    (terrain ?? sampleElevation)(lat, lon, 13) ??
     sampleElevation(lat, lon, 12) ??
     sampleElevation(lat, lon, 11)
   const eyeEle =
@@ -322,7 +337,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const band = DEM_BANDS[bandIdx]
       let bandMax = -45
 
-      for (let d = band.minDistM; d <= band.maxDistM; d += band.stepM) {
+      // Half-cell spacing captures steep crests between consecutive grid posts.
+      const local = band.zoom >= 12 ? terrain : null
+      const stepM = local ? 10 : band.stepM
+      for (let d = band.minDistM; d <= band.maxDistM; d += stepM) {
         while (shellIdx < shellLimitsM.length && d > shellLimitsM[shellIdx]) {
           occlusionShells[shellIdx][b] = overallMax
           shellIdx++
@@ -330,7 +348,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
         const sLat = lat + d * cosAz * degPerMeterLat
         const sLon = lon + d * sinAz * degPerMeterLon
-        const h = sampleElevation(sLat, sLon, band.zoom)
+        const h = (local ?? sampleElevation)(sLat, sLon, band.zoom)
         if (h === null) continue
 
         const drop = (d * d) / (2 * EFFECTIVE_RADIUS_M)

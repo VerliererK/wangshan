@@ -189,6 +189,10 @@ export function SettingsSheet({
                 : '預估模式'}
           </span>
         </div>
+        <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
+          近景網格採用內政部 2025 年 20 公尺地形模型（政府資料開放授權條款第 1 版），經裁切及內插。
+          山頭座標 © OpenStreetMap contributors（ODbL）。
+        </div>
       </div>
     </div>
   )

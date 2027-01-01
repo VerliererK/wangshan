@@ -45,3 +45,14 @@ npm run data:peaks
 * 程式碼採 **MIT License** 開源。
 * 高程圖磚：[AWS Open Data Terrain Tiles (Terrarium)](https://registry.opendata.aws/terrain-tiles/)
 * 山頭資料：OpenStreetMap contributors（ODbL）、台灣百岳／小百岳公開資料集
+
+### 近景地形與照片校準
+
+在「中霸坪步道」或「玉山北峰」匯入照片時，先選拍攝位置，再到「視角／水平」輸入方位、仰角、水平視角和水平傾角。視角以未裁切照片為準。沒有 GPS 或焦距的照片仍需手動校準。
+
+大小霸及玉山兩區各內建一塊 4.8 × 4.8 km 的地形資料。觀測點位於區內時，前 3.8 km 的射線優先採用區內的 20 m 網格，外緣 100 m 與 Terrarium 混合。兩塊資料隨 PWA 預先快取，其他地區及遠景仍依賴 Terrarium。網格只能近似陡峭岩壁，山頂定位點與地形輪廓可能有落差。
+
+* 地形資料由內政部提供，取自[內政部 20 公尺網格數值地形模型資料](https://data.gov.tw/dataset/35430) 2025 年版，依[政府資料開放授權條款－第 1 版](https://data.gov.tw/license)利用。本站裁切、轉換為分米單位並在顯示時內插。原始資料與衍生網格適用上述授權。
+* 來源檔案為 `DEM_tawiwan_V2025.tif`，本次使用[公開鏡像](https://github.com/iche21-png/tw-moi-open-data-mirror/releases/tag/tgos-2025-pin)的全臺壓縮檔，SHA-256 為 `2e1cd738b3c3abbcfdbce79ac18a5818a6ec80aa32c2813f0e21cfd909be295c`。解壓後執行 `uv run --with rasterio python scripts/extract-dtm.py /path/to/DEM_tawiwan_V2025.tif` 可重建網格及座標轉換參數。
+* 山頂與步道座標參考 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，包括[大霸尖山](https://www.openstreetmap.org/node/4705115484)、[小霸尖山](https://www.openstreetmap.org/node/1529106726)、[中霸坪附近步道](https://www.openstreetmap.org/way/575977951)及[玉山北峰](https://www.openstreetmap.org/node/625239452)。步道預設點為估計的拍攝位置。
+* 使用 Node.js 22.18 以上版本執行 `node --test tests/*.mjs`，可在無網路情況下驗證投影、原圖比例與近景地形。
