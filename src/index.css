@@ -1,11 +1,7 @@
 :root {
   --bg-obsidian: #0b0f12;
-  --bg-slate: #131a20;
   --surface-glass: rgba(12, 17, 21, 0.72);
-  --surface-glass-strong: rgba(12, 17, 21, 0.88);
-  --surface-elevated: rgba(25, 34, 41, 0.86);
   --border-hairline: rgba(255, 255, 255, 0.14);
-  --border-strong: rgba(255, 255, 255, 0.26);
 
   --text-primary: #f4f6f7;
   --text-secondary: rgba(244, 246, 247, 0.74);
@@ -13,10 +9,7 @@
 
   --accent-teal: #2ec4b6;
   --accent-teal-dim: rgba(46, 196, 182, 0.18);
-  --accent-gold: #d4a853;
   --accent-gold-dim: rgba(212, 168, 83, 0.2);
-  --accent-sage: #6ee7b7;
-  --accent-danger: #f87171;
 
   --font-sans: 'Noto Sans TC', -apple-system, BlinkMacSystemFont, 'PingFang TC', sans-serif;
   --font-serif: 'Noto Serif TC', Georgia, serif;
@@ -27,9 +20,7 @@
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
 
-  --radius-sm: 8px;
   --radius-md: 14px;
-  --radius-lg: 20px;
   --radius-pill: 999px;
 }
 
@@ -950,59 +941,6 @@ input[type='range'] {
 .btn-primary:active {
   transform: scale(0.98);
   background: #dbe6ea;
-}
-
-.btn-secondary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 44px;
-  padding: 0 16px;
-  border-radius: var(--radius-pill);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid var(--border-hairline);
-  color: var(--text-primary);
-  font-size: 13.5px;
-  font-weight: 500;
-}
-
-/* Onboarding / Sensor Permission Prompt */
-.permission-card {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 25;
-  width: min(88vw, 340px);
-  padding: 20px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-glass-strong);
-  border: 1px solid var(--border-hairline);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  text-align: center;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-}
-
-.permission-card h2 {
-  margin: 0 0 8px;
-  font-family: var(--font-serif);
-  font-size: 20px;
-  letter-spacing: 0.08em;
-}
-
-.permission-card p {
-  margin: 0 0 16px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-
-.permission-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 @media (orientation: landscape) and (max-height: 500px) {
