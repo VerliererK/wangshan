@@ -30,8 +30,10 @@ Wangshan is an open-source AR peak finder for your browser. Identify mountains w
 
 **膠囊風**用顏色區分百岳、小百岳與一般山峰。**極簡海報**用細線指向峰頂，編輯和匯出時依每個標籤的背景亮度選用深色或白字，明暗交界加上描邊，白色天空也能看清山名。
 
+照片會優先標出代表性山頭，依畫面空間和山名長度最多顯示 8 座。切換比例時，望山會依裁切範圍重新排版。開關面板時山名位置保持一致，匯出的 PNG 沿用預覽構圖。
+
 - **比例**　匯入照片預設保留原始比例，也可選 `9:16` 限時動態、`4:5` 貼文、`1:1` 或 `16:9`。
-- **樣式**　切換標籤、稜線、海拔與距離。「更多顯示設定」可切換極簡落款，在台灣還可選「僅百岳」。
+- **樣式**　切換標籤、稜線、海拔與距離。「更多顯示設定」可開關極簡落款，在台灣還可選「僅百岳」。落款顯示拍攝點、可用的海拔、方向和日期，長地名最多顯示兩行。
 - **對齊**　重試自動比對或微調角度。點「完成」回到編輯首頁，匯出圖會移除羅盤和操作按鈕。
 
 ## 照片校準
@@ -70,6 +72,8 @@ Wangshan is an open-source AR peak finder for your browser. Identify mountains w
 * 三尖峰與 Seceda 近景網格取自南蒂羅爾自治省 [Modello Digitale del Terreno (DTM 2,5m)](https://data.civis.bz.it/it/dataset/modello-digitale-del-terreno-dtm-25m)，依 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 提供。
 
 ### 圖片來源
+
+下列第三方照片各自適用所列授權，程式碼的 MIT 授權不涵蓋這些照片。
 
 * 封面由 Jason Freeman / GoWild Images Australia 的 [GoWildImages MtEverest NEP0555](https://commons.wikimedia.org/?curid=31573945) 製作，原圖採 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)，經裁切、調色並加上品牌與山峰標示。
 * 手機截圖中的 [Xueshan mountain](https://commons.wikimedia.org/?curid=154285970) 由 [Nihongarden](https://commons.wikimedia.org/wiki/User:Nihongarden) 拍攝，採 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，經縮放並加上望山介面與山名。
