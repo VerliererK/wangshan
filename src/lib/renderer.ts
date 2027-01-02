@@ -61,24 +61,6 @@ interface Rect {
   h: number
 }
 
-/** Axis-aligned rectangle in the +45° rotated basis (u = (x-y)*√2/2, v = (x+y)*√2/2) */
-interface RotatedBox {
-  uMin: number
-  uMax: number
-  vMin: number
-  vMax: number
-  /** Screen-space AABB for fast coarse culling & hit testing */
-  aabb: Rect
-}
-
-interface StemSeg {
-  x: number
-  yTop: number
-  yBot: number
-}
-
-const COS45 = Math.SQRT1_2
-
 function rectsOverlap(a: Rect, b: Rect, pad = 4): boolean {
   return !(
     a.x + a.w + pad < b.x ||
@@ -86,44 +68,6 @@ function rectsOverlap(a: Rect, b: Rect, pad = 4): boolean {
     a.y + a.h + pad < b.y ||
     b.y + b.h + pad < a.y
   )
-}
-
-function rotatedOverlap(a: RotatedBox, b: RotatedBox, pad = 5): boolean {
-  return !(
-    a.uMax + pad < b.uMin ||
-    b.uMax + pad < a.uMin ||
-    a.vMax + pad < b.vMin ||
-    b.vMax + pad < a.vMin
-  )
-}
-
-/** Exact test for whether a vertical stem segment intersects a -45° rotated capsule */
-function stemHitsRotated(stem: StemSeg, box: RotatedBox, pad = 4): boolean {
-  const tLo = Math.max(
-    stem.yTop,
-    stem.x - (box.uMax + pad) / COS45,
-    (box.vMin - pad) / COS45 - stem.x,
-  )
-  const tHi = Math.min(
-    stem.yBot,
-    stem.x - (box.uMin - pad) / COS45,
-    (box.vMax + pad) / COS45 - stem.x,
-  )
-  return tLo <= tHi
-}
-
-/** Exact Separating Axis Theorem test between a screen-aligned UI rect and a -45° rotated capsule */
-function rectHitsRotated(r: Rect, box: RotatedBox, pad = 4): boolean {
-  if (!rectsOverlap(r, box.aabb, pad)) return false
-  const x0 = r.x - pad
-  const x1 = r.x + r.w + pad
-  const y0 = r.y - pad
-  const y1 = r.y + r.h + pad
-  const rUMin = (x0 - y1) * COS45
-  const rUMax = (x1 - y0) * COS45
-  const rVMin = (x0 + y0) * COS45
-  const rVMax = (x1 + y1) * COS45
-  return !(rUMax < box.uMin || box.uMax < rUMin || rVMax < box.vMin || box.vMax < rVMin)
 }
 
 /** Draw rounded rectangle path */
@@ -468,26 +412,16 @@ function drawCapsuleLabels(
   shadowScale: number,
 ): PlacedLabel[] {
   const placed: PlacedLabel[] = []
-  const occupied: RotatedBox[] = []
-  const occupiedHoriz: Rect[] = []
-  const stems: StemSeg[] = []
-
   // Keep small numerals legible when a wide photo is viewed on a phone.
   const captionScale = scale
-  if (photo) scale = Math.min(height / 190, Math.max(scale, width / 620))
-  const layout = photo ? photoLabelLayout(visible, width, height, scale, options, captionScale) : null
-  const angleRad = -Math.PI / 4 // -45° iconic PeakVisor tilt
-  const cos45 = COS45
-
-  const topSafe = Math.round(28 * scale)
-  const bottomSafe = height - Math.round((options.showCaptionBar ? 74 : 28) * scale)
-  const tiers = [22, 48, 78, 112, 148, 186].map((t) => Math.round(t * scale))
+  if (photo) scale = Math.min(height / 220, Math.max(scale, width / 620))
+  const layout = photoLabelLayout(visible, width, height, scale, options, captionScale, photo ? undefined : hudRects)
   const padX = Math.round(9 * scale)
   const normalSize = Math.round(12.5 * scale)
   const normalMeta = Math.round(11 * scale)
   const normalPill = Math.round(23 * scale)
 
-  for (const item of layout?.trials() ?? visible) {
+  for (const item of layout.trials()) {
     const primary = item.primary
     const fontSize = primary ? Math.round(15 * scale) : normalSize
     const eleFontSize = primary ? Math.round(12 * scale) : normalMeta
@@ -513,135 +447,18 @@ function drawCapsuleLabels(
     const leftW = nameW + padX * 1.65 + (peak.t === 'b' ? 8 * scale : 0)
     const totalW = leftW + rightW
 
-    let rect: Rect
-    let diagonal: boolean
-    let end: { x: number; y: number }
-    if (layout) {
-      const position = layout.place(item, totalW, pillH)
-      if (!position) continue
-      rect = position.rect
-      diagonal = position.diagonal
-      end = position.end
-    } else {
-      // Exact screen AABB of -45° rotated pill anchored at (x, topY)
-      const halfH = pillH * 0.5
-      const projW = (totalW + pillH) * cos45
-      const projH = (totalW + pillH) * cos45
-
-      let chosenTopY: number | null = null
-      let chosenBox: RotatedBox | null = null
-      let horizPlacement: { pillX: number; pillCy: number; rect: Rect; side: 'right' | 'left' } | null = null
-
-      // Use the opposite end of the same -45° pill for shallow sky and for
-      // long landmark names at the right edge of narrow portrait photos.
-      const below = y - tiers[0] - (totalW + halfH) * cos45 < topSafe ||
-        (peak.landmark && x + (totalW + halfH) * cos45 > width - 8 * scale)
-      const positions = below && ((distanceM > 3800 && !peak.landmark) || occluded) ? [] : tiers
-      const direction = below ? 1 : -1
-      const shift = below ? totalW * cos45 : 0
-      for (const tier of positions) {
-        const topY = y + direction * tier
-        const aabb: Rect = {
-          x: x - shift - halfH * cos45,
-          y: topY + shift - totalW * cos45 - halfH * cos45,
-          w: projW,
-          h: projH,
-        }
-        if (aabb.y < topSafe || aabb.x + aabb.w > width - 8 * scale || aabb.x < 6 * scale) continue
-        if (y < 0 || y > bottomSafe || aabb.y + aabb.h > bottomSafe) continue
-
-        const u0 = (x - topY) * cos45 - (below ? totalW : 0)
-        const v0 = (x + topY) * cos45
-        const rBox: RotatedBox = {
-          uMin: u0,
-          uMax: u0 + totalW,
-          vMin: v0 - halfH,
-          vMax: v0 + halfH,
-          aabb,
-        }
-        const stem: StemSeg = { x, yTop: Math.min(y, topY), yBot: Math.max(y, topY) }
-
-        const hitsLabel =
-          occupied.some((r) => rotatedOverlap(r, rBox, 10 * scale)) ||
-          occupiedHoriz.some((hr) => rectHitsRotated(hr, rBox, 8 * scale))
-        const hitsHud = hudRects.some((hr) => rectHitsRotated(hr, rBox, 5 * scale))
-        const hitsExistingStem = stems.some((s) => stemHitsRotated(s, rBox, 5 * scale))
-        const stemHitsLabel =
-          occupied.some((r) => stemHitsRotated(stem, r, 4.5 * scale)) ||
-          occupiedHoriz.some((hr) =>
-            rectsOverlap(
-              hr,
-              { x: stem.x - 4 * scale, y: stem.yTop, w: 8 * scale, h: stem.yBot - stem.yTop },
-              4 * scale,
-            ),
-          )
-        if (!hitsLabel && !hitsHud && !hitsExistingStem && !stemHitsLabel) {
-          chosenTopY = topY
-          chosenBox = rBox
-          break
-        }
-      }
-
-      // Edge fallback when neither end of the diagonal capsule fits.
-      if (chosenTopY === null && below && y >= 10 * scale && y <= bottomSafe) {
-        const gap = Math.round(16 * scale)
-        const cy = Math.max(Math.round(12 * scale) + halfH, Math.min(bottomSafe - halfH, y))
-        const sideAttempts: Array<{ side: 'right' | 'left'; pillX: number }> = [
-          { side: 'right', pillX: x + gap },
-          { side: 'left', pillX: x - gap - totalW },
-        ]
-        for (const attempt of sideAttempts) {
-          const hRect: Rect = {
-            x: attempt.pillX,
-            y: cy - halfH,
-            w: totalW,
-            h: pillH,
-          }
-          if (hRect.x < 8 * scale || hRect.x + hRect.w > width - 8 * scale) continue
-          if (hRect.y < 10 * scale || hRect.y + hRect.h > bottomSafe) continue
-          const hitsLabel =
-            occupiedHoriz.some((r) => rectsOverlap(r, hRect, 8 * scale)) ||
-            occupied.some((r) => rectHitsRotated(hRect, r, 8 * scale))
-          const hitsHud = hudRects.some((hr) => rectsOverlap(hr, hRect, 5 * scale))
-          const hitsStem = stems.some((s) =>
-            rectsOverlap(
-              { x: s.x - 4 * scale, y: s.yTop, w: 8 * scale, h: s.yBot - s.yTop },
-              hRect,
-              4 * scale,
-            ),
-          )
-          if (!hitsLabel && !hitsHud && !hitsStem) {
-            horizPlacement = { pillX: attempt.pillX, pillCy: cy, rect: hRect, side: attempt.side }
-            break
-          }
-        }
-      }
-
-      if (chosenTopY === null && !horizPlacement) {
+    const position = layout.place(item, totalW, pillH)
+    if (!position) {
+      if (!photo) {
         // Quiet summit dot for peaks that couldn't claim clean whitespace
         ctx.beginPath()
         ctx.arc(x, y, 2.2 * scale, 0, Math.PI * 2)
         ctx.fillStyle = occluded ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.52)'
         ctx.fill()
-        continue
       }
-
-      if (chosenBox && chosenTopY !== null) {
-        occupied.push(chosenBox)
-        stems.push({ x, yTop: Math.min(y, chosenTopY), yBot: Math.max(y, chosenTopY) })
-        rect = chosenBox.aabb
-        diagonal = true
-        end = { x, y: chosenTopY - direction * 2 * scale }
-      } else if (horizPlacement) {
-        rect = horizPlacement.rect
-        occupiedHoriz.push(rect)
-        diagonal = false
-        end = {
-          x: horizPlacement.side === 'right' ? rect.x + 2 * scale : rect.x + totalW - 2 * scale,
-          y: horizPlacement.pillCy,
-        }
-      } else continue
+      continue
     }
+    const { rect, end } = position
     placed.push({
       candidate,
       anchorX: x,
@@ -650,7 +467,7 @@ function drawCapsuleLabels(
       hitY: rect.y,
       hitW: rect.w,
       hitH: rect.h,
-      diagonalHeight: diagonal ? pillH : undefined,
+      diagonalHeight: pillH,
     })
 
     ctx.save()
@@ -676,14 +493,9 @@ function drawCapsuleLabels(
     ctx.strokeStyle = '#ffffff'
     ctx.stroke()
 
-    // Position capsule pill (either horizontal side fallback or -45° diagonal)
-    if (diagonal) {
-      const inset = pillH * cos45 / 2
-      ctx.translate(rect.x + inset, rect.y + rect.h - inset)
-      ctx.rotate(angleRad)
-    } else {
-      ctx.translate(rect.x, rect.y + rect.h / 2)
-    }
+    const inset = pillH * Math.SQRT1_2 / 2
+    ctx.translate(rect.x + inset, rect.y + rect.h - inset)
+    ctx.rotate(-Math.PI / 4)
 
     // Subtle elevation shadow
     ctx.save()
@@ -701,10 +513,7 @@ function drawCapsuleLabels(
     ctx.clip()
 
     if (rightW > 0) {
-      // The brighter pin colours wash out small white numerals in a photo.
-      ctx.fillStyle = photo
-        ? peak.t === 'b' ? '#95640f' : peak.t === 'x' ? '#08785f' : '#027989'
-        : accentColor
+      ctx.fillStyle = accentColor
       ctx.fillRect(leftW, -pillH * 0.5, rightW + 2, pillH)
     }
 

@@ -73,8 +73,11 @@ export function StylePanel({
             onClick={() => onUpdate('style', style)}
           >
             <span aria-hidden="true" className={`studio-sample ${style}`}>
-              <span>玉山主峰</span>
-              <span>3,952m</span>
+              {style === 'capsule' ? (
+                <span className="sample-pill"><span>玉山</span><span>3,952m</span></span>
+              ) : (
+                <><span>玉山主峰</span><span>3,952m</span></>
+              )}
             </span>
             {style === 'capsule' ? '膠囊風' : '極簡海報'}
           </button>

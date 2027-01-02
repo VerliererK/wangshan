@@ -40,6 +40,30 @@ test('parallel -45° capsules can share screen bounds without overlapping text',
   assert.ok(a.end.y < a.pin.y)
 })
 
+test('narrow crops keep diagonal labels on the summit at either edge, clear of the HUD', () => {
+  for (const x of [8, 367]) {
+    for (const hud of [undefined, [{ x: 0, y: 0, w: 375, h: 72 }]]) {
+      const pin = summit(x, 90, true)
+      const plan = photoLabelLayout([pin], 375, 667, 1, { style: 'capsule' }, 1, hud)
+      const position = plan.place(pin, 268, 26)
+      assert.ok(position?.diagonal)
+      const { rect, end } = position
+      assert.ok(rect.x >= 7.99 && rect.x + rect.w <= 367.01)
+      assert.ok(rect.y >= (hud ? 72 : 9.99) && rect.y + rect.h <= 657)
+      assert.ok(Math.hypot(end.x - x, end.y - pin.y) >= 10)
+    }
+  }
+})
+
+test('adjacent landmarks with little sky keep separate vertical leaders below the skyline', () => {
+  const labels = arrange('capsule', [summit(440, 43, true), summit(539, 38, true)], 108)
+  assert.equal(labels.length, 2)
+  for (const { pin, diagonal, end } of labels) {
+    assert.ok(diagonal && end.y > pin.y)
+    assert.equal(end.x, pin.x)
+  }
+})
+
 test('a summit under the first choice of leader remains clear, even before it is labelled', () => {
   const primary = summit(300, 150, true)
   const neighbour = summit(300, 130)
@@ -58,6 +82,7 @@ test('crowded labels leave peaks and other leaders clear in both styles', () => 
     const labels = arrange(style, points, 148)
     assert.equal(labels.filter(l => l.pin.candidate.peak.landmark).length, 3)
     for (const { rect, diagonal, end, pin } of labels) {
+      assert.equal(diagonal, style === 'capsule')
       const clear = ({ x, y }) => {
         const dx = x - rect.x - rect.w / 2, dy = y - rect.y - rect.h / 2
         return diagonal
@@ -84,16 +109,20 @@ test('crowded labels leave peaks and other leaders clear in both styles', () => 
 
 // A photo with no readable pixels exercises the renderer's fallback ink.
 // Use deterministic font metrics without requiring a browser.
-function render(t, style, width, height, name) {
+function render(t, style, width, height, name, type = undefined, live = false) {
   if (!globalThis.HTMLImageElement) {
     globalThis.HTMLImageElement = class {}
     t.after(() => { delete globalThis.HTMLImageElement })
   }
   const sizes = new Set()
+  const angles = []
+  const fills = []
   const ctx = {
     save() {}, restore() {}, clearRect() {}, beginPath() {}, stroke() {}, fill() {},
-    moveTo() {}, lineTo() {}, arc() {}, arcTo() {}, closePath() {}, clip() {}, fillRect() {},
-    fillText() {}, strokeText() {}, translate() {}, rotate() {},
+    moveTo() {}, lineTo() {}, arc() {}, arcTo() {}, closePath() {}, clip() {},
+    fillText() {}, strokeText() {}, translate() {},
+    rotate(angle) { angles.push(angle) },
+    fillRect() { fills.push(this.fillStyle) },
     createLinearGradient: () => ({ addColorStop() {} }),
     measureText(text) {
       const size = parseFloat(this.font.split(' ')[1])
@@ -101,18 +130,30 @@ function render(t, style, width, height, name) {
       return { width: Array.from(text).length * size * 0.6 }
     },
   }
-  const candidate = { peak: { id: 'main', n: name, e: 3952 }, bearingDeg: 0, elevAngleDeg: 0 }
+  const candidate = { peak: { id: 'main', n: name, e: 3952, t: type }, bearingDeg: 0, elevAngleDeg: 0 }
   const labels = renderPeakScene({
-    ctx, width, height, uiScale: exportScale(width, height),
+    ctx, width, height, uiScale: live ? 1 : exportScale(width, height),
     projection: { headingDeg: 0, pitchDeg: 0, rollDeg: 0, hfovDeg: 65 },
     options: { style, showCaptionBar: true, showElevation: true },
-    photoSource: { width: 0, height: 0 },
+    photoSource: live ? null : { width: 0, height: 0 },
+    avoidLiveHud: live,
     candidates: [{ ...candidate, peak: { id: 'hidden', n: '隱藏山', e: 3950 } }, candidate],
     hiddenPeakIds: new Set(['hidden']),
   })
   assert.deepEqual(labels.map(l => l.candidate.peak.id), ['main'])
-  return { label: labels[0], sizes }
+  assert.deepEqual(angles, style === 'capsule' ? [-Math.PI / 4] : [])
+  assert.equal(!!labels[0].diagonalHeight, style === 'capsule')
+  return { label: labels[0], sizes, fills }
 }
+
+test('photo and live capsules share bright gold, green and cyan metadata fills', t => {
+  for (const live of [false, true]) {
+    for (const [type, color] of [['b', '#d4a853'], ['x', '#34b88d'], [undefined, '#1bb0c2']]) {
+      const { fills } = render(t, 'capsule', 375, 667, '中央山', type, live)
+      assert.equal(fills[0], color)
+    }
+  }
+})
 
 test('an enabled caption preserves a central summit on a 5:1 panorama', t => {
   for (const style of ['capsule', 'editorial']) {
