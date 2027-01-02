@@ -24,10 +24,12 @@ import {
   exportCleanPeakImage,
   exportScale,
   resolveExportDimensions,
+  type StudioScene,
 } from '../lib/exporter'
 import { normalizeDeg } from '../lib/geo'
 import { inTaiwanCatalog } from '../lib/peakIndex'
 import type { AlignmentHints, AlignmentSolution } from '../lib/photoAlignment'
+import { hitTestLabel } from '../lib/labelHitTest'
 import { renderPeakScene } from '../lib/renderer'
 import type {
   AspectRatioKey,
@@ -115,6 +117,12 @@ export function FreezeStudio({
   }))
   // Resolving a name from a late cell must not restart alignment or undo a drag.
   const captionSpot = useMemo(() => ({ ...viewpoint, name: spotName }), [viewpoint, spotName])
+  // Keep the capture/import date stable if the studio stays open past midnight.
+  const [dateLabel] = useState(() => {
+    if (photoDateLabel) return photoDateLabel
+    const now = new Date()
+    return `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`
+  })
   const taiwan = inTaiwanCatalog(viewpoint.lat, viewpoint.lon)
   const renderOptions = useMemo(
     () => (taiwan ? options : { ...options, baiyueOnly: false }),
@@ -188,11 +196,34 @@ export function FreezeStudio({
     onSyncOptions(next)
   }
 
+  // Layout always uses output pixels. Only the canvas transform changes when a
+  // panel opens, the device rotates, or the display pixel ratio changes.
+  const { width, height } = resolveExportDimensions(aspect, srcW, srcH)
+  const hfovDeg = computeCroppedHfov(currentPhotoHfov, srcW, srcH, width, height)
+  const studioScene = useMemo<StudioScene>(() => ({
+    width,
+    height,
+    uiScale: exportScale(width, height),
+    projection: { headingDeg: currentHeading, pitchDeg: currentPitch, rollDeg: currentRoll, hfovDeg },
+    horizon: scene.horizon,
+    options: needsLocation
+      ? { ...renderOptions, showCaptionBar: false, showRidgeline: false }
+      : renderOptions,
+    candidates: needsLocation ? [] : scene.candidates,
+    hiddenPeakIds,
+    paintBackdrop: !photoCanvas,
+    photoSource: photoCanvas,
+    viewpoint: captionSpot,
+    dateLabel,
+  }), [
+    width, height, currentHeading, currentPitch, currentRoll, hfovDeg, scene,
+    renderOptions, needsLocation, hiddenPeakIds, photoCanvas, captionSpot, dateLabel,
+  ])
+
   // Fit preview frame neatly inside available stage area for any aspect ratio
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
-    const { width, height } = resolveExportDimensions(aspect, srcW, srcH)
     const obs = new ResizeObserver(([{ contentRect }]) => {
       // Use the content box so CSS padding never squashes the calibrated image.
       const scale = Math.min(contentRect.width / width, contentRect.height / height)
@@ -204,7 +235,7 @@ export function FreezeStudio({
     })
     obs.observe(stage)
     return () => obs.disconnect()
-  }, [aspect, srcW, srcH])
+  }, [width, height])
 
   // Canvas text is not repainted by the browser when a fallback font is
   // replaced. Refresh the frozen preview and tap targets when fonts arrive.
@@ -225,67 +256,9 @@ export function FreezeStudio({
 
     const ctx = canvas.getContext('2d')
     if (!ctx) return
-    // Lay out poster text at export resolution so the same labels sample
-    // the same background even if opening a sheet shrinks the preview.
-    const poster = photoCanvas && renderOptions.style === 'editorial'
-    const { width, height } = poster
-      ? resolveExportDimensions(aspect, srcW, srcH)
-      : { width: frameSize.w, height: frameSize.h }
-    const sx = frameSize.w / width
-    const sy = frameSize.h / height
     ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0)
-    const hfovDeg = computeCroppedHfov(currentPhotoHfov, srcW, srcH, width, height)
-    const placed = renderPeakScene({
-      ctx,
-      width,
-      height,
-      uiScale: poster ? exportScale(width, height) : undefined,
-      projection: {
-        headingDeg: currentHeading,
-        pitchDeg: currentPitch,
-        rollDeg: currentRoll,
-        hfovDeg,
-      },
-      horizon: scene.horizon,
-      options: needsLocation
-        ? { ...renderOptions, showCaptionBar: false, showRidgeline: false }
-        : renderOptions,
-      candidates: needsLocation ? [] : scene.candidates,
-      hiddenPeakIds,
-      paintBackdrop: !photoCanvas,
-      photoSource: photoCanvas,
-      viewpoint: captionSpot,
-      dateLabel: photoDateLabel,
-    })
-    placedRef.current = poster
-      ? placed.map((p) => ({
-          ...p,
-          anchorX: p.anchorX * sx,
-          anchorY: p.anchorY * sy,
-          hitX: p.hitX * sx,
-          hitY: p.hitY * sy,
-          hitW: p.hitW * sx,
-          hitH: p.hitH * sy,
-        }))
-      : placed
-  }, [
-    aspect,
-    fontRevision,
-    frameSize,
-    currentHeading,
-    currentPitch,
-    currentRoll,
-    currentPhotoHfov,
-    srcW,
-    srcH,
-    scene,
-    renderOptions,
-    needsLocation,
-    hiddenPeakIds,
-    photoCanvas,
-    captionSpot,
-    photoDateLabel,
-  ])
+    placedRef.current = renderPeakScene({ ctx, ...studioScene })
+  }, [studioScene, width, height, fontRevision, frameSize])
 
   // Single-finger drag to micro-align, two-finger pinch to scale FOV, tap label to hide
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
@@ -347,8 +320,7 @@ export function FreezeStudio({
         }
       }
       if (!tap || tap.moved) {
-        const hfov = computeCroppedHfov(currentPhotoHfov, srcW, srcH, frameSize.w, frameSize.h)
-        const degPerPx = hfov / Math.max(120, frameSize.w)
+        const degPerPx = hfovDeg / Math.max(120, frameSize.w)
         setMatched(null)
         setHeadingOffset((p) => p - dx * degPerPx)
         setPitchOffset((p) =>
@@ -370,15 +342,10 @@ export function FreezeStudio({
       if (!tap.moved) {
         // Tap hit-test on placed labels -> toggle hide that individual peak
         const rect = e.currentTarget.getBoundingClientRect()
-        const lx = e.clientX - rect.left
-        const ly = e.clientY - rect.top
-
-        const hit = placedRef.current.find(
-          (p) =>
-            (lx >= p.hitX && lx <= p.hitX + p.hitW && ly >= p.hitY && ly <= p.hitY + p.hitH) ||
-            Math.hypot(lx - p.anchorX, ly - p.anchorY) < 16,
+        const hit = hitTestLabel(
+          placedRef.current, e.clientX - rect.left, e.clientY - rect.top,
+          rect.width / width, rect.height / height,
         )
-
         if (hit) {
           setHiddenPeakIds((prev) => {
             const next = new Set(prev)
@@ -430,22 +397,7 @@ export function FreezeStudio({
     setUndoPeak(null)
     setExporting(true)
     try {
-      const res = await exportCleanPeakImage({
-        aspect,
-        photoCanvas,
-        fallbackSrcSize,
-        photoHfovDeg: currentPhotoHfov,
-        projection: {
-          headingDeg: currentHeading,
-          pitchDeg: currentPitch,
-          rollDeg: currentRoll,
-        },
-        ...scene,
-        options: renderOptions,
-        hiddenPeakIds,
-        viewpoint: captionSpot,
-        dateLabel: photoDateLabel,
-      })
+      const res = await exportCleanPeakImage(aspect, studioScene)
       setToast(res.method === 'share' ? '已開啟系統分享' : '已下載高清圖')
     } catch (err) {
       if (!(err instanceof Error && err.name === 'AbortError')) {

@@ -109,4 +109,6 @@ export interface PlacedLabel {
   hitY: number
   hitW: number
   hitH: number
+  /** Unrotated thickness for a -45° capsule, in the same units as hitW. */
+  diagonalHeight?: number
 }

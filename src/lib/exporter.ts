@@ -1,12 +1,6 @@
 import { renderPeakScene } from './renderer.ts'
-import type { CameraProjection } from './renderer.ts'
-import type {
-  AspectRatioKey,
-  DisplayOptions,
-  HorizonData,
-  PeakCandidate,
-  Viewpoint,
-} from '../types/peak'
+import type { RenderSceneParams } from './renderer.ts'
+import type { AspectRatioKey, Viewpoint } from '../types/peak'
 
 const DEG2RAD = Math.PI / 180
 const RAD2DEG = 180 / Math.PI
@@ -93,51 +87,21 @@ export function exportScale(width: number, height: number) {
   return Math.max(1.35, Math.min(2.9, Math.min(width, height) / 420))
 }
 
-export interface ExportRenderParams {
-  aspect: AspectRatioKey
-  photoCanvas: HTMLCanvasElement | null
-  fallbackSrcSize: { width: number; height: number }
-  photoHfovDeg: number
-  projection: Omit<CameraProjection, 'hfovDeg'>
-  candidates: PeakCandidate[]
-  horizon: HorizonData | null
-  options: DisplayOptions
-  hiddenPeakIds: Set<string>
-  viewpoint: Viewpoint
-  dateLabel?: string
-}
+// Studio passes the same scene (in output pixels) to the scaled preview and PNG.
+export type StudioScene = Omit<RenderSceneParams, 'ctx'> & { viewpoint: Viewpoint }
 
 export async function exportCleanPeakImage(
-  params: ExportRenderParams,
+  aspect: AspectRatioKey,
+  scene: StudioScene,
 ): Promise<{ method: 'share' | 'download'; filename: string }> {
-  const srcW = params.photoCanvas?.width ?? params.fallbackSrcSize.width
-  const srcH = params.photoCanvas?.height ?? params.fallbackSrcSize.height
-  const { width, height } = resolveExportDimensions(params.aspect, srcW, srcH)
-
+  const { width, height } = scene
   const outCanvas = document.createElement('canvas')
   outCanvas.width = width
   outCanvas.height = height
   const ctx = outCanvas.getContext('2d')
   if (!ctx) throw new Error('Canvas 2D context unavailable')
 
-  const hfovDeg = computeCroppedHfov(params.photoHfovDeg, srcW, srcH, width, height)
-  const uiScale = exportScale(width, height)
-
-  renderPeakScene({
-    ctx,
-    width,
-    height,
-    projection: { ...params.projection, hfovDeg },
-    candidates: params.candidates,
-    horizon: params.horizon,
-    options: params.options,
-    hiddenPeakIds: params.hiddenPeakIds,
-    paintBackdrop: !params.photoCanvas,
-    photoSource: params.photoCanvas,
-    viewpoint: params.viewpoint,
-    dateLabel: params.dateLabel,
-    uiScale,
-  })
+  renderPeakScene({ ctx, ...scene })
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     outCanvas.toBlob(
@@ -147,7 +111,7 @@ export async function exportCleanPeakImage(
   })
 
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
-  const ratioSlug = params.aspect.replace(':', 'x')
+  const ratioSlug = aspect.replace(':', 'x')
   const filename = `wangshan-${ratioSlug}-${stamp}.png`
   const file = new File([blob], filename, { type: 'image/png' })
 
@@ -161,7 +125,7 @@ export async function exportCleanPeakImage(
     try {
       await navigator.share({
         files: [file],
-        title: `望山 · ${params.viewpoint.name}`,
+        title: `望山 · ${scene.viewpoint.name}`,
       })
       return { method: 'share', filename }
     } catch (err) {
