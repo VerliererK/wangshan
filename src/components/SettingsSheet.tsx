@@ -130,8 +130,8 @@ export function SettingsSheet({
 
         <div className="setting-row">
           <div className="setting-label">
-            <strong>顯示被山脊遮蔽的遠山</strong>
-            <span>半透明顯示被前方山頭擋住的後方高峰</span>
+            <strong>顯示更多遠山</strong>
+            <span>包含較難辨識的遠山，被山脊擋住的山峰以半透明標示</span>
           </div>
           <button
             type="button"

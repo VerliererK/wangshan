@@ -60,6 +60,8 @@ export interface PeakCandidate {
   score: number
   /** True if DEM terrain raymarch indicates a closer ridge hides this summit */
   occluded: boolean
+  /** Weak visual target at wide angles. Still available for zoom and explicit selection. */
+  lowVisibility?: boolean
 }
 
 /**

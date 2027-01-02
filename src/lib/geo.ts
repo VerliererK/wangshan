@@ -108,23 +108,22 @@ export function sampleHorizonBand(band: Float32Array, stepDeg: number, bearingDe
 }
 
 /**
- * Evaluate whether a peak is occluded by a closer terrain ridge using monotonic cumulative
+ * Foreground ridge angle, or null for an unknown ray. Use cumulative
  * occlusion shells strictly in front of the peak (by >=4% and >=80m so a summit's own
  * front shoulder or the observer's immediate summit apron never falsely self-occludes).
  */
-export function isPeakOccluded(
+function foregroundAngleDeg(
   horizon: HorizonData | null,
   bearingDeg: number,
-  elevDeg: number,
   distM: number,
-): boolean {
-  if (!horizon || distM < 180) return false
+): number | null {
+  if (!horizon || distM < 180) return null
   const distKm = distM / 1000
   const maxCheckKm = Math.min(distKm * 0.96, distKm - 0.08)
 
   const shells = horizon.occlusionShells
   const radii = horizon.occlusionShellRadiiKm
-  if (!shells || !radii || shells.length === 0) return false
+  if (!shells || !radii || shells.length === 0) return null
 
   // Upper bound: never interpolate with a shell reaching behind this summit.
   let low = 0
@@ -135,14 +134,30 @@ export function isPeakOccluded(
     else high = mid
   }
   const shellIdx = low - 1
-  if (shellIdx < 0) return false
+  if (shellIdx < 0) return null
 
   const blockingAngle = sampleHorizonBand(shells[shellIdx], horizon.stepDeg, bearingDeg)
-  if (blockingAngle <= -44) return false
+  return blockingAngle <= -44 ? null : blockingAngle
+}
 
+function blockedByRidge(blockingAngle: number | null, elevDeg: number, distM: number): boolean {
+  if (blockingAngle === null) return false
   // Allow for grid smoothing at summits and angular sampling of distant terrain.
   const toleranceDeg = Math.max(0.1, Math.atan2(14, distM) * RAD2DEG)
   return elevDeg + toleranceDeg < blockingAngle
+}
+
+export function isPeakOccluded(
+  horizon: HorizonData | null,
+  bearingDeg: number,
+  elevDeg: number,
+  distM: number,
+): boolean {
+  return blockedByRidge(foregroundAngleDeg(horizon, bearingDeg, distM), elevDeg, distM)
+}
+
+function ramp(value: number, start: number, end: number): number {
+  return Math.min(1, Math.max(0, (value - start) / (end - start)))
 }
 
 /**
@@ -172,11 +187,22 @@ export function computePeakCandidates(
     if (dist < 120 || dist > maxDistM) continue
 
     const elevDeg = elevationAngleDeg(eyeEle, peak.e, dist)
-    const occluded = isPeakOccluded(horizon, bearingDeg, elevDeg, dist)
+    const ridgeAngle = foregroundAngleDeg(horizon, bearingDeg, dist)
+    const clearance = ridgeAngle === null ? null : elevDeg - ridgeAngle
+    const occluded = blockedByRidge(ridgeAngle, elevDeg, dist)
 
-    // Give the featured summits priority over their minor spurs, independently
-    // of prominence. The normal occlusion rules still apply to all landmarks.
-    const tagBonus = peak.t === 'b' ? 5000 : peak.t === 'x' ? 2800 : peak.landmark ? 1800 : 0
+    // Preserve local 小百岳 priority. Fade it for distant foothills viewed
+    // from high above, using relative relief so lowland views still work.
+    const far = ramp(dist, 10000, 40000)
+    const farBelow = far * ramp(eyeEle - peak.e, 500, 2200)
+    const tagBonus = peak.t === 'b' ? 5000 : peak.t === 'x' ? 2800 * (1 - farBelow) : peak.landmark ? 1800 : 0
+
+    // At distance, prefer peaks clearing the front ridge by half a degree.
+    // A missing DEM ray gives no evidence either way.
+    const ridgeBonus = clearance === null ? 0 : far * (1400 * ramp(clearance, 0, 0.5) - 900)
+    const lowVisibility = !peak.landmark && peak.t !== 'b' &&
+      (farBelow >= 0.65 || (dist >= 30000 && clearance !== null && clearance <= 0.1))
+
     const promBonus = (peak.p ?? 0) * 1.4
     const distDecay = 1 / (1 + dist / 18000)
     let nearBonus = 0
@@ -191,7 +217,8 @@ export function computePeakCandidates(
       }
     }
     const score =
-      tagBonus + peak.e * 0.85 + promBonus + 650 * distDecay + nearBonus - (occluded ? 2600 : 0)
+      tagBonus + peak.e * 0.85 + promBonus + 650 * distDecay + nearBonus +
+      ridgeBonus - 900 * farBelow - (occluded ? 2600 : 0)
 
     result.push({
       peak,
@@ -200,6 +227,7 @@ export function computePeakCandidates(
       elevAngleDeg: elevDeg,
       score,
       occluded,
+      lowVisibility,
     })
   }
 

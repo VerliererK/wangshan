@@ -33,6 +33,8 @@ export interface RenderSceneParams {
   width: number
   height: number
   projection: CameraProjection
+  /** Calibrated photo field of view before the output aspect ratio crops it. */
+  photoHfovDeg?: number
   candidates: PeakCandidate[]
   horizon: HorizonData | null
   options: DisplayOptions
@@ -980,6 +982,10 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
 
   // Filter visible candidates inside current horizontal FOV (fast linear scan; already priority-sorted!)
   const halfFov = azimuthExtent(projection, width, height)
+  // Cropping an ordinary photo to 9:16 should not bring back distant, faint
+  // targets. Only a long lens or the "more distant peaks" setting does so.
+  const includeFaint = options.showOccluded ||
+    (params.photoHfovDeg !== undefined && params.photoHfovDeg < 20)
   const visible: Array<{ candidate: PeakCandidate; x: number; y: number }> = []
   const maxVisibleCheck = 75
 
@@ -987,6 +993,7 @@ export function renderPeakScene(params: RenderSceneParams): PlacedLabel[] {
     const c = candidates[i]
     if (options.baiyueOnly && c.peak.t !== 'b') continue
     if (!options.showOccluded && c.occluded) continue
+    if (!includeFaint && c.lowVisibility) continue
     if (hiddenPeakIds?.has(c.peak.id)) continue
 
     const dAz = angleDiffDeg(c.bearingDeg, projection.headingDeg)

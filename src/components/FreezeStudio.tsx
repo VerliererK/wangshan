@@ -204,6 +204,7 @@ export function FreezeStudio({
     width,
     height,
     uiScale: exportScale(width, height),
+    photoHfovDeg: currentPhotoHfov,
     projection: { headingDeg: currentHeading, pitchDeg: currentPitch, rollDeg: currentRoll, hfovDeg },
     horizon: scene.horizon,
     options: needsLocation
@@ -216,7 +217,7 @@ export function FreezeStudio({
     viewpoint: captionSpot,
     dateLabel,
   }), [
-    width, height, currentHeading, currentPitch, currentRoll, hfovDeg, scene,
+    width, height, currentHeading, currentPitch, currentRoll, currentPhotoHfov, hfovDeg, scene,
     renderOptions, needsLocation, hiddenPeakIds, photoCanvas, captionSpot, dateLabel,
   ])
 
