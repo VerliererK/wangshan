@@ -31,51 +31,76 @@ REJECT = {'commons-119934846.jpg', 'commons-192122497.jpg', 'commons-60571695.jp
 
 
 def check_photo(page, path):
+    # A manually selected viewpoint persists when switching photos. Exercise
+    # the missing-GPS prompt independently for each untagged reference.
+    if path.name in PRESETS:
+        page.reload()
     previous = page.query_selector('.studio-canvas')
     page.locator('input[type=file]').set_input_files(path)
     if previous:
         previous.wait_for_element_state('hidden')
-    page.locator('.studio-canvas').wait_for()
+    studio = page.locator('.studio-overlay')
+    canvas = studio.locator('.studio-canvas')
+    canvas.wait_for()
     if path.name in PRESETS:
-        page.locator('.studio-header .location-chip').click()
+        studio.get_by_role('button', name='選擇拍攝地點').click()
         page.locator('.preset-groups button').filter(has_text='台灣').click()
         page.locator('.preset-grid .preset-card').filter(has_text=PRESETS[path.name]).click()
-    page.wait_for_function("""() => {
-        const s = document.querySelector('.studio-hint-bar')?.textContent
-        return /已自動對齊|稜線不明確|無法取得地形|照片無 GPS/.test(s) && !s.includes('載入附近山頭')
-    }""")
-    notice = page.locator('.studio-hint-bar').inner_text()
-    angles = page.locator('.studio-angle input').evaluate_all('els => els.map(e => e.valueAsNumber)')
-    ok = '已自動對齊' in notice
-    print(path.name, '自動對齊' if ok else notice, *angles, flush=True)
-    assert '照片無 GPS' not in notice, f'{path.name} needs EXIF GPS or a configured preset'
-    assert '無法取得地形' not in notice, path.name
-    assert '無法載入山頭' not in notice and '部分山頭' not in notice, path.name
+        studio.locator('.studio-tools').wait_for()
+
+    # Capture the result before the manual-adjustment toast disappears,
+    # even if the nearby peak list is still downloading.
+    status = studio.get_by_role('status')
+    terminal = re.compile('已自動對齊|已對齊近景|找不到清楚的稜線|無法取得地形|照片沒有 GPS')
+    result = status.get_by_text(terminal).first.inner_text()
+    assert '照片沒有 GPS' not in result, f'{path.name} needs EXIF GPS or a configured preset'
+    assert '無法取得地形' not in result, path.name
+    ok = result in {'已自動對齊', '已對齊近景'}
+    status.get_by_text('載入附近山頭').wait_for(state='hidden')
+    notice = status.inner_text()
+    assert '無法載入山頭' not in notice and '部分山頭' not in notice, (path.name, notice)
+    assert studio.evaluate('el => el.scrollWidth <= el.clientWidth'), path.name
+
+    # Read the full-size preview before the alignment panel resizes it.
+    sample = WORLD.get(path.name)
+    if sample and 'heading' in sample:
+        page.wait_for_function("""names => {
+            const labels = document.querySelector('.studio-canvas')?.drawnLabels
+            return labels && names.every(name => name in labels)
+        }""", arg=sample['labels'], timeout=5000)
+        labels = canvas.evaluate('el => el.drawnLabels')
+        for label, target in sample.get('pins', {}).items():
+            # Coordinates are scaled uniformly to 1000 px wide.
+            error = math.dist(target, labels[label])
+            print(f'  {path.name} {label} {error:.1f} px', flush=True)
+            assert error < 20, (path.name, label, target, labels[label])
+
+    inputs = studio.locator('.studio-angle input')
+    assert inputs.count() == 0, path.name
+    studio.get_by_role('button', name=re.compile('^對齊')).click()
+    studio.get_by_text('進階校正', exact=True).click()
+    inputs.first.wait_for()
+    angles = inputs.evaluate_all('els => els.map(e => e.valueAsNumber)')
+    print(path.name, result, *angles, flush=True)
     assert len(angles) == 4 and all(math.isfinite(v) for v in angles), path.name
-    assert page.locator('.studio-overlay').evaluate('el => el.scrollWidth <= el.clientWidth')
+    assert studio.locator('.studio-panel-body').evaluate('el => el.scrollWidth <= el.clientWidth'), path.name
+    studio.get_by_role('button', name='完成', exact=True).click()
     if path.name in DIRECTIONS:
         error = abs((angles[0] - DIRECTIONS[path.name] + 180) % 360 - 180)
         assert ok and error < 12, path.name
+    if path.name == 'commons-96539059.jpg':
+        assert result == '已對齊近景', (path.name, result)
     if path.name in REJECT:
         assert not ok, path.name
-    if path.name in WORLD:
-        sample = WORLD[path.name]
+    if sample:
         if 'heading' in sample:
             error = abs((angles[0] - sample['heading'] + 180) % 360 - 180)
             assert ok and error < 5, path.name
-            labels = page.locator('.studio-canvas').evaluate('el => el.drawnLabels')
-            assert set(sample['labels']).issubset(labels), (path.name, labels)
-            # Manually marked peaks on the original photo, scaled uniformly
-            # to 1000 px wide. Read the actual pin, not the offset text box.
-            for label, target in sample.get('pins', {}).items():
-                error = math.dist(target, labels[label])
-                print(f'  {label} {error:.1f} px', flush=True)
-                assert error < 20, (path.name, label, target, labels[label])
         if sample.get('reject'):
             assert not ok, path.name
         # Verify the actual camera position populated by the app, including
         # photos lacking altitude, direction or conventional DMS seconds.
-        page.locator('.studio-header .location-chip').click()
+        studio.get_by_title('切換拍攝地點或輸入 GPS 座標').click()
         value = page.get_by_label('自訂經緯度座標').input_value()
         lat, lon = map(float, value.split(','))
         assert abs(lat - sample['lat']) < .00002 and abs(lon - sample['lon']) < .00002, (path.name, value)
