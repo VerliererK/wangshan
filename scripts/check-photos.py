@@ -161,7 +161,9 @@ EXPORT_TRACE = """(() => {
             if (this.textAlign === 'left') x += this.measureText(text).width / 2
             if (this.textBaseline === 'bottom') y -= this.measureText(text).actualBoundingBoxAscent / 2
             const center = point(this, x, y)
-            this.canvas.peaks.push({text, center, leader: this.leader})
+            const matrix = this.getTransform()
+            const angle = Math.atan2(matrix.b, matrix.a) * 180 / Math.PI
+            this.canvas.peaks.push({text, center, leader: this.leader, angle})
             this.leader = null
         }
         return fillText.call(this, text, ...args)
@@ -269,6 +271,14 @@ def check_exports(page, files, artifacts):
                 if artifacts:
                     page.screenshot(path=artifacts / f'{key}-preview.png')
                 after = download(page, artifacts and artifacts / f'{key}.png', size)
+                expected_angle = -45 if slug == 'capsule' else 0
+                for frame in (panel, before, after):
+                    for label in frame:
+                        # The preview transform may round width and height independently.
+                        assert abs(label['angle'] - expected_angle) < .2, (key, label)
+                    if path.name == 'commons-106069014.jpg':
+                        assert target in names(frame), (key, names(frame))
+                        assert not {'尾寮山', '白雲山', '西阿里關山', '刣牛湖山'}.intersection(names(frame)), (key, names(frame))
                 a, b = Counter(names(before)), Counter(names(after))
                 row = dict(case=key, preview=names(before), export=names(after),
                            missing=list((a - b).elements()), added=list((b - a).elements()),
